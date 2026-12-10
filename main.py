@@ -162,12 +162,12 @@ async def cancel(m,state):
 async def callbacks(q,state):
     d=q.data
     if d=="home":await state.clear();await q.message.answer("Menu principal — TDH Estoque",reply_markup=menu());await q.answer()
-    elif d=="product":await product_begin(q,s)
+    elif d=="product":await product_begin(q,state)
     elif d.startswith("cat:"):
         await state.update_data(category_id=int(d.split(":")[1]) or None);await state.set_state(P.name);await q.message.answer("Nome do produto:");await q.answer()
-    elif d=="catadd":await cat_begin(q,s)
+    elif d=="catadd":await cat_begin(q,state)
     elif d=="stock":await show_stock(q.message);await q.answer()
-    elif d=="move":await move_begin(q,s)
+    elif d=="move":await move_begin(q,state)
     elif d.startswith("kind:"):
         await state.update_data(kind=d.split(":")[1]);await state.set_state(M.qty);await q.message.answer("Quantidade:");await q.answer()
     elif d=="categories":await show_categories(q.message);await q.answer()
