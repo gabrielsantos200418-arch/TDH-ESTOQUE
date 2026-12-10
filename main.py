@@ -84,71 +84,71 @@ async def show_history(t):
     async with p.acquire() as c: rows=await c.fetch("SELECT m.*,v.product_name,v.code FROM movements m JOIN variants v ON v.id=m.variant_id ORDER BY created_at DESC LIMIT 20")
     out=[f"{x['created_at']:%d/%m %H:%M} | {x['kind']} {x['quantity']} | {x['product_name']} ({x['code']})" for x in rows]
     await t.answer("🧾 HISTÓRICO\n"+("\n".join(out) if out else "Nenhuma movimentação."),reply_markup=keyboard([("⬅️ Menu","home")]))
-async def product_begin(q,s):
-    await s.clear();p=await db()
+async def product_begin(q,state):
+    await state.clear();p=await db()
     async with p.acquire() as c: cats=await c.fetch("SELECT id,name FROM categories ORDER BY name")
     opts=[(x["name"],f"cat:{x['id']}") for x in cats]+[("Sem categoria","cat:0"),("➕ Criar categoria","catadd"),("Cancelar","home")]
     await q.message.answer("Escolha a categoria:",reply_markup=keyboard(opts));await q.answer()
-async def cat_begin(q,s):
-    await s.set_state(C.name);await q.message.answer("Digite o nome da categoria:");await q.answer()
-async def cat_save(m,s):
+async def cat_begin(q,state):
+    await state.set_state(C.name);await q.message.answer("Digite o nome da categoria:");await q.answer()
+async def cat_save(m,state):
     name=m.text.strip()[:60]
     if not name:await m.answer("Digite um nome válido.");return
     p=await db()
     try:
         async with p.acquire() as c:await c.execute("INSERT INTO categories(name) VALUES($1)",name)
     except asyncpg.UniqueViolationError:await m.answer("Categoria já cadastrada. Digite outro nome:");return
-    await s.clear();await m.answer("Categoria cadastrada!",reply_markup=menu())
-async def p_name(m,s):
+    await state.clear();await m.answer("Categoria cadastrada!",reply_markup=menu())
+async def p_name(m,state):
     name=m.text.strip()[:100]
     if not name:await m.answer("Digite um nome válido.");return
-    await s.update_data(name=name);await s.set_state(P.size);await m.answer("Tamanho (P, M, G, GG ou Único):")
-async def p_size(m,s):
-    await s.update_data(size=m.text.strip()[:20] or "-");await s.set_state(P.color);await m.answer("Cor (Preto, Branco ou Única):")
-async def p_color(m,s):
-    await s.update_data(color=m.text.strip()[:30] or "-");await s.set_state(P.qty);await m.answer("Quantidade inicial (inteiro >= 0):")
-async def p_qty(m,s):
+    await state.update_data(name=name);await state.set_state(P.size);await m.answer("Tamanho (P, M, G, GG ou Único):")
+async def p_size(m,state):
+    await state.update_data(size=m.text.strip()[:20] or "-");await state.set_state(P.color);await m.answer("Cor (Preto, Branco ou Única):")
+async def p_color(m,state):
+    await state.update_data(color=m.text.strip()[:30] or "-");await state.set_state(P.qty);await m.answer("Quantidade inicial (inteiro >= 0):")
+async def p_qty(m,state):
     try:q=int(m.text.strip());assert q>=0
     except:await m.answer("Digite um número inteiro igual ou maior que zero.");return
-    await s.update_data(qty=q);await s.set_state(P.cost);await m.answer("Custo unitário (ex.: 60,00):")
-async def p_cost(m,s):
+    await state.update_data(qty=q);await state.set_state(P.cost);await m.answer("Custo unitário (ex.: 60,00):")
+async def p_cost(m,state):
     try:v=parse_money(m.text);assert v>=0
     except:await m.answer("Valor inválido. Exemplo: 60,00");return
-    await s.update_data(cost=v);await s.set_state(P.price);await m.answer("Preço de venda (ex.: 89,90):")
-async def p_price(m,s):
+    await state.update_data(cost=v);await state.set_state(P.price);await m.answer("Preço de venda (ex.: 89,90):")
+async def p_price(m,state):
     try:v=parse_money(m.text);assert v>=0
     except:await m.answer("Valor inválido. Exemplo: 89,90");return
-    d=await s.get_data();p=await db()
+    d=await state.get_data();p=await db()
     try:
         async with p.acquire() as c:
             async with c.transaction():
                 r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",d.get("category_id"),d["name"],d["size"],d["color"],d["qty"],d["cost"],v)
                 if d["qty"]:await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,'ENTRADA',$2,'Estoque inicial')",r["id"],d["qty"])
     except asyncpg.UniqueViolationError:
-        await s.clear();await m.answer("Essa combinação já existe. Use Entrada para atualizar o estoque.",reply_markup=menu());return
-    await s.clear();await m.answer(f"Produto cadastrado!\n{r['product_name']} | {r['size']} | {r['color']}\nCódigo: {r['code']}\nQtd: {r['quantity']} | Custo: {money(r['cost'])} | Venda: {money(r['price'])}",reply_markup=menu());await alert(m.bot,r)
-async def move_begin(q,s):
-    await s.clear();await s.set_state(M.code);await q.message.answer("Informe o código (TDH-000001):");await q.answer()
-async def move_code(m,s):
+        await state.clear();await m.answer("Essa combinação já existe. Use Entrada para atualizar o estoque.",reply_markup=menu());return
+    await state.clear();await m.answer(f"Produto cadastrado!\n{r['product_name']} | {r['size']} | {r['color']}\nCódigo: {r['code']}\nQtd: {r['quantity']} | Custo: {money(r['cost'])} | Venda: {money(r['price'])}",reply_markup=menu());await alert(m.bot,r)
+async def move_begin(q,state):
+    await state.clear();await state.set_state(M.code);await q.message.answer("Informe o código (TDH-000001):");await q.answer()
+async def move_code(m,state):
     p=await db()
     async with p.acquire() as c:r=await c.fetchrow("SELECT * FROM variants WHERE code=$1",m.text.strip().upper())
     if not r:await m.answer("Código não encontrado. Tente novamente ou /cancelar.");return
-    await s.update_data(variant_id=r["id"],current=r["quantity"])
+    await state.update_data(variant_id=r["id"],current=r["quantity"])
     await m.answer(f"{r['product_name']} | {r['size']} | {r['color']}\nSaldo: {r['quantity']}",reply_markup=keyboard([("📥 Entrada","kind:ENTRADA"),("📤 Saída","kind:SAIDA")]))
-async def move_qty(m,s):
+async def move_qty(m,state):
     try:q=int(m.text.strip());assert q>0
     except:await m.answer("Digite um inteiro maior que zero.");return
-    d=await s.get_data()
+    d=await state.get_data()
     if d["kind"]=="SAIDA" and q>d["current"]:await m.answer(f"Saldo insuficiente: há {d['current']}. Informe outra quantidade.");return
-    await s.update_data(qty=q);await s.set_state(M.note);await m.answer("Observação opcional (digite - para pular):")
-async def move_note(m,s):
-    d=await s.get_data();note="" if m.text.strip()=="-" else m.text.strip()[:180]
+    await state.update_data(qty=q);await state.set_state(M.note);await m.answer("Observação opcional (digite - para pular):")
+async def move_note(m,state):
+    d=await state.get_data();note="" if m.text.strip()=="-" else m.text.strip()[:180]
     delta=d["qty"] if d["kind"]=="ENTRADA" else -d["qty"];p=await db()
     async with p.acquire() as c:
         async with c.transaction():
             r=await c.fetchrow("UPDATE variants SET quantity=quantity+$1 WHERE id=$2 AND quantity+$1>=0 RETURNING *",delta,d["variant_id"])
             if r:await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,$2,$3,$4)",d["variant_id"],d["kind"],d["qty"],note)
-    await s.clear()
+    await state.clear()
     if not r:await m.answer("Saldo insuficiente.",reply_markup=menu());return
     await m.answer(f"Movimentação registrada! Novo saldo: {r['quantity']} unidade(s).",reply_markup=menu());await alert(m.bot,r)
 async def search(m):
@@ -157,19 +157,19 @@ async def search(m):
     p=await db()
     async with p.acquire() as c:rows=await c.fetch("SELECT * FROM variants WHERE code ILIKE $1 OR product_name ILIKE $2 LIMIT 25",f"%{term}%",f"%{term}%")
     await m.answer("\n\n".join(f"{x['product_name']} | {x['size']} | {x['color']}\n{x['code']} — {x['quantity']} un." for x in rows) if rows else "Nenhum produto encontrado.",reply_markup=menu())
-async def cancel(m,s):
-    await s.clear();await m.answer("Operação cancelada.",reply_markup=menu())
-async def callbacks(q,s):
+async def cancel(m,state):
+    await state.clear();await m.answer("Operação cancelada.",reply_markup=menu())
+async def callbacks(q,state):
     d=q.data
-    if d=="home":await s.clear();await q.message.answer("Menu principal — TDH Estoque",reply_markup=menu());await q.answer()
+    if d=="home":await state.clear();await q.message.answer("Menu principal — TDH Estoque",reply_markup=menu());await q.answer()
     elif d=="product":await product_begin(q,s)
     elif d.startswith("cat:"):
-        await s.update_data(category_id=int(d.split(":")[1]) or None);await s.set_state(P.name);await q.message.answer("Nome do produto:");await q.answer()
+        await state.update_data(category_id=int(d.split(":")[1]) or None);await state.set_state(P.name);await q.message.answer("Nome do produto:");await q.answer()
     elif d=="catadd":await cat_begin(q,s)
     elif d=="stock":await show_stock(q.message);await q.answer()
     elif d=="move":await move_begin(q,s)
     elif d.startswith("kind:"):
-        await s.update_data(kind=d.split(":")[1]);await s.set_state(M.qty);await q.message.answer("Quantidade:");await q.answer()
+        await state.update_data(kind=d.split(":")[1]);await state.set_state(M.qty);await q.message.answer("Quantidade:");await q.answer()
     elif d=="categories":await show_categories(q.message);await q.answer()
     elif d=="reports":await show_reports(q.message);await q.answer()
     elif d=="history":await show_history(q.message);await q.answer()
