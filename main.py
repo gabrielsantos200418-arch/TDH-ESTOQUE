@@ -9,7 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message, CallbackQuery
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
 import io, re, unicodedata
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -142,6 +142,48 @@ async def photo_help(q,state):
     await q.message.answer("📷 Envie uma foto nítida da sua lista, com boa iluminação e sem cortes. Vou tentar ler o texto com OCR gratuito e mostrar uma prévia antes de salvar.\n\nA leitura de letra manuscrita pode falhar; confira especialmente números, tamanhos e preços. Se algo não ficar claro, o cadastro não será confirmado automaticamente.")
     await q.answer()
 
+def read_handwriting(img):
+    """Executa várias leituras locais e escolhe a saída com melhor confiança."""
+    base=ImageOps.exif_transpose(img).convert("L")
+    candidates=[]
+    for angle in (0, 90, 180, 270):
+        rotated=base.rotate(angle, expand=True) if angle else base.copy()
+        w,h=rotated.size
+        if w < 1800:
+            scale=min(3.0, 1800/max(w,1))
+            rotated=rotated.resize((int(w*scale),int(h*scale)),Image.Resampling.LANCZOS)
+        contrast=ImageOps.autocontrast(rotated, cutoff=1)
+        sharp=contrast.filter(ImageFilter.UnsharpMask(radius=2,percent=180,threshold=3))
+        variants=[sharp]
+        for threshold in (150,175,200):
+            variants.append(sharp.point(lambda px,t=threshold: 255 if px > t else 0))
+        for variant in variants:
+            for psm in (6, 11, 4):
+                config=f"--oem 1 --psm {psm}"
+                try:
+                    data=pytesseract.image_to_data(variant,lang="por+eng",config=config,output_type=pytesseract.Output.DICT)
+                    words=[str(x).strip() for x in data.get("text",[]) if str(x).strip()]
+                    confidences=[]
+                    for value,word in zip(data.get("conf",[]),data.get("text",[])):
+                        try:
+                            score=float(value)
+                            if score >= 0 and str(word).strip(): confidences.append(score)
+                        except (TypeError,ValueError):
+                            pass
+                    text_value=pytesseract.image_to_string(variant,lang="por+eng",config=config).strip()
+                    if text_value:
+                        avg=sum(confidences)/len(confidences) if confidences else 0
+                        # Confiança e quantidade de palavras equilibram saídas curtas e ruído.
+                        score=(avg * min(len(words),30)) + min(len(text_value),500)*0.03
+                        candidates.append((score,text_value))
+                except Exception:
+                    logging.exception("Falha em uma variante do OCR")
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item:item[0],reverse=True)
+    return candidates[0][1]
+
+
 async def photo_batch(m,state):
     if not m.photo:
         await m.answer("Envie uma imagem como foto.")
@@ -151,10 +193,8 @@ async def photo_batch(m,state):
         stream=io.BytesIO()
         await m.bot.download_file(file.file_path,destination=stream)
         stream.seek(0)
-        img=Image.open(stream).convert("L")
-        img=ImageOps.autocontrast(img)
-        img=ImageEnhance.Sharpness(img).enhance(2)
-        text_read=pytesseract.image_to_string(img,lang="por+eng",config="--psm 6")
+        img=Image.open(stream)
+        text_read=read_handwriting(img)
         if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
         await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500])
         await state.set_state(B.text)
