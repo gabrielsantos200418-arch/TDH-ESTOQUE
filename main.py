@@ -185,7 +185,7 @@ async def photo_batch(m,state):
         img=Image.open(stream)
         text_read=read_handwriting(img)
         if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
-        await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500])
+        await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500], parse_mode=None)
         await state.set_state(B.text)
         await send_batch_preview(m,state,text_read)
     except Exception as e:
