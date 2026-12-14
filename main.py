@@ -157,6 +157,7 @@ async def photo_batch(m,state):
         text_read=pytesseract.image_to_string(img,lang="por+eng",config="--psm 6")
         if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
         await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500])
+        await state.set_state(B.text)
         await send_batch_preview(m,state,text_read)
     except Exception as e:
         logging.exception("Falha no OCR")
