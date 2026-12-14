@@ -143,51 +143,40 @@ async def photo_help(q,state):
     await q.answer()
 
 def read_handwriting(img):
-    """Executa várias leituras locais e escolhe a saída com melhor confiança."""
+    """Leitura local em poucas variantes para evitar demora no processamento."""
     base=ImageOps.exif_transpose(img).convert("L")
+    w,h=base.size
+    if w < 1800:
+        scale=min(2.5,1800/max(w,1))
+        base=base.resize((int(w*scale),int(h*scale)),Image.Resampling.LANCZOS)
+    base=ImageOps.autocontrast(base,cutoff=1)
+    sharp=base.filter(ImageFilter.UnsharpMask(radius=2,percent=160,threshold=3))
+    variants=[sharp,ImageOps.grayscale(sharp).point(lambda px:255 if px>165 else 0)]
     candidates=[]
-    for angle in (0, 90, 180, 270):
-        rotated=base.rotate(angle, expand=True) if angle else base.copy()
-        w,h=rotated.size
-        if w < 1800:
-            scale=min(3.0, 1800/max(w,1))
-            rotated=rotated.resize((int(w*scale),int(h*scale)),Image.Resampling.LANCZOS)
-        contrast=ImageOps.autocontrast(rotated, cutoff=1)
-        sharp=contrast.filter(ImageFilter.UnsharpMask(radius=2,percent=180,threshold=3))
-        variants=[sharp]
-        for threshold in (150,175,200):
-            variants.append(sharp.point(lambda px,t=threshold: 255 if px > t else 0))
-        for variant in variants:
-            for psm in (6, 11, 4):
-                config=f"--oem 1 --psm {psm}"
-                try:
-                    data=pytesseract.image_to_data(variant,lang="por+eng",config=config,output_type=pytesseract.Output.DICT)
-                    words=[str(x).strip() for x in data.get("text",[]) if str(x).strip()]
-                    confidences=[]
-                    for value,word in zip(data.get("conf",[]),data.get("text",[])):
-                        try:
-                            score=float(value)
-                            if score >= 0 and str(word).strip(): confidences.append(score)
-                        except (TypeError,ValueError):
-                            pass
-                    text_value=pytesseract.image_to_string(variant,lang="por+eng",config=config).strip()
-                    if text_value:
-                        avg=sum(confidences)/len(confidences) if confidences else 0
-                        # Confiança e quantidade de palavras equilibram saídas curtas e ruído.
-                        score=(avg * min(len(words),30)) + min(len(text_value),500)*0.03
-                        candidates.append((score,text_value))
-                except Exception:
-                    logging.exception("Falha em uma variante do OCR")
-    if not candidates:
-        return ""
-    candidates.sort(key=lambda item:item[0],reverse=True)
-    return candidates[0][1]
+    for variant in variants:
+        for psm in (6,11):
+            config=f"--oem 1 --psm {psm}"
+            data=pytesseract.image_to_data(variant,lang="por+eng",config=config,output_type=pytesseract.Output.DICT)
+            text_value=pytesseract.image_to_string(variant,lang="por+eng",config=config).strip()
+            if text_value:
+                confidences=[]
+                for value,word in zip(data.get("conf",[]),data.get("text",[])):
+                    try:
+                        score=float(value)
+                        if score>=0 and str(word).strip(): confidences.append(score)
+                    except (TypeError,ValueError):
+                        pass
+                avg=sum(confidences)/len(confidences) if confidences else 0
+                word_count=sum(1 for word in data.get("text",[]) if str(word).strip())
+                candidates.append((avg*min(word_count,30)+min(len(text_value),500)*0.03,text_value))
+    return max(candidates,key=lambda item:item[0])[1] if candidates else ""
 
 
 async def photo_batch(m,state):
     if not m.photo:
         await m.answer("Envie uma imagem como foto.")
         return
+    await m.answer("📷 Foto recebida! Estou melhorando a imagem e tentando ler a lista. Aguarde um instante...")
     try:
         file=await m.bot.get_file(m.photo[-1].file_id)
         stream=io.BytesIO()
@@ -365,7 +354,7 @@ async def main():
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
-    dp.message.register(cat_save,C.name);dp.message.register(batch_text,B.text);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
+    dp.message.register(cat_save,C.name);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
     dp.message.register(move_code,M.code);dp.message.register(move_qty,M.qty);dp.message.register(move_note,M.note);dp.callback_query.register(callbacks)
     logging.info("TDH Estoque iniciado.");await dp.start_polling(bot)
 if __name__=="__main__":asyncio.run(main())
