@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message, CallbackQuery
+from aiogram.exceptions import TelegramNetworkError
 from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
 import io, re, unicodedata
@@ -142,6 +143,23 @@ async def photo_help(q,state):
     await q.message.answer("📷 Envie uma foto nítida da sua lista, com boa iluminação e sem cortes. Vou tentar ler o texto com OCR gratuito e mostrar uma prévia antes de salvar.\n\nA leitura de letra manuscrita pode falhar; confira especialmente números, tamanhos e preços. Se algo não ficar claro, o cadastro não será confirmado automaticamente.")
     await q.answer()
 
+async def telegram_retry(method, *args, **kwargs):
+    for attempt in range(3):
+        try:
+            return await method(*args, **kwargs)
+        except (TelegramNetworkError, asyncio.TimeoutError) as exc:
+            if attempt == 2:
+                raise
+            logging.warning('Falha temporária na conexão com Telegram; tentativa %s/3: %s', attempt + 2, exc)
+            await asyncio.sleep(2 * (attempt + 1))
+
+async def safe_photo_reply(m, text, **kwargs):
+    try:
+        return await telegram_retry(m.answer, text, **kwargs)
+    except Exception:
+        logging.exception('Não foi possível enviar resposta sobre a foto.')
+        return None
+
 def read_handwriting(img):
     """Leitura local em poucas variantes para evitar demora no processamento."""
     base=ImageOps.exif_transpose(img).convert("L")
@@ -174,23 +192,30 @@ def read_handwriting(img):
 
 async def photo_batch(m,state):
     if not m.photo:
-        await m.answer("Envie uma imagem como foto.")
+        await safe_photo_reply(m, 'Envie uma imagem como foto.')
         return
-    await m.answer("📷 Foto recebida! Estou melhorando a imagem e tentando ler a lista. Aguarde um instante...")
+
+    sent = await safe_photo_reply(m, '📷 Foto recebida! Estou melhorando a imagem e tentando ler a lista. Aguarde um instante...')
+    if sent is None:
+        logging.error('Não foi possível confirmar o recebimento da foto.')
+        return
+
     try:
-        file=await m.bot.get_file(m.photo[-1].file_id)
-        stream=io.BytesIO()
-        await m.bot.download_file(file.file_path,destination=stream)
+        file = await telegram_retry(m.bot.get_file, m.photo[-1].file_id)
+        stream = io.BytesIO()
+        await telegram_retry(m.bot.download_file, file.file_path, destination=stream)
         stream.seek(0)
-        img=Image.open(stream)
-        text_read=read_handwriting(img)
-        if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
-        await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500], parse_mode=None)
+        img = Image.open(stream)
+        text_read = await asyncio.to_thread(read_handwriting, img.copy())
+        if not text_read.strip():
+            await safe_photo_reply(m, 'Não consegui identificar texto nessa imagem. Tente uma foto mais nítida ou envie a lista digitada.')
+            return
+        await safe_photo_reply(m, '📝 Texto reconhecido pela foto:\n\n' + text_read[:3500], parse_mode=None)
         await state.set_state(B.text)
         await send_batch_preview(m,state,text_read)
-    except Exception as e:
-        logging.exception("Falha no OCR")
-        await m.answer("Não consegui processar essa foto. Tente outra mais nítida ou envie os dados digitados. Se a foto estiver manuscrita, escreva os números e preços com bastante clareza.")
+    except Exception:
+        logging.exception('Falha no processamento da foto.')
+        await safe_photo_reply(m, '⚠️ Tive uma falha temporária ao processar ou responder sobre essa foto. Tente enviá-la novamente em alguns instantes. Se preferir, envie a lista digitada.')
 
 async def batch_save(q,state):
     data=await state.get_data();items=data.get("batch_items",[])
