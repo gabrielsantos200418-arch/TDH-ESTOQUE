@@ -58,14 +58,14 @@ def norm(s):
     return "".join(ch for ch in s if not unicodedata.combining(ch)).strip()
 
 def split_values(s):
-    return [x.strip() for x in re.split(r"[,;/]|\\be\\b",s,flags=re.I) if x.strip()]
+    return [x.strip() for x in re.split(r"[,;/]|\be\b",s,flags=re.I) if x.strip()]
 
 def parse_batch(raw):
-    raw=raw.replace("\\r","").strip()
-    blocks=[b.strip() for b in re.split(r"\\n\\s*\\n+",raw) if b.strip()]
+    raw=raw.replace("\r","").strip()
+    blocks=[b.strip() for b in re.split(r"\n\s*\n+",raw) if b.strip()]
     products=[]
     for block in blocks:
-        lines=[x.strip(" •\\t") for x in block.splitlines() if x.strip()]
+        lines=[x.strip(" •\t") for x in block.splitlines() if x.strip()]
         if not lines: continue
         name=lines[0].strip("#-* :")
         fields={}
@@ -80,11 +80,11 @@ def parse_batch(raw):
             elif key in ("custo","preco de custo","valor de custo"): fields["cost"]=val
             elif key in ("venda","preco","preco de venda"): fields["price"]=val
             elif key.startswith("quantidade") or key in ("qtd","estoque"):
-                pairs=re.findall(r"([\\wÀ-ÿ-]+)\\s*=\\s*(\\d+)",val)
+                pairs=re.findall(r"([\wÀ-ÿ-]+)\s*=\s*(\d+)",val)
                 if pairs: qty_by_color[key.replace("quantidades","").replace("quantidade","").strip() or "geral"]={norm(a):int(b) for a,b in pairs}
-                else: fields["quantities"]=[int(x) for x in re.findall(r"\\d+",val)]
-            elif re.match(r"^[\\wÀ-ÿ -]+$",k) and re.search(r"\\w+\\s*=\\s*\\d+",val):
-                qty_by_color[norm(k)]={norm(a):int(b) for a,b in re.findall(r"([\\wÀ-ÿ-]+)\\s*=\\s*(\\d+)",val)}
+                else: fields["quantities"]=[int(x) for x in re.findall(r"\d+",val)]
+            elif re.match(r"^[\wÀ-ÿ -]+$",k) and re.search(r"\w+\s*=\s*\d+",val):
+                qty_by_color[norm(k)]={norm(a):int(b) for a,b in re.findall(r"([\wÀ-ÿ-]+)\s*=\s*(\d+)",val)}
         if not name or not fields.get("sizes") or not fields.get("colors") or "cost" not in fields or "price" not in fields:
             raise ValueError(f"Não consegui identificar todos os dados de '{name}'. Informe tamanhos, cores, custo e venda.")
         try:
@@ -118,7 +118,7 @@ def parse_batch(raw):
 async def send_batch_preview(m,state,raw):
     try: items=parse_batch(raw)
     except ValueError as e:
-        await m.answer("⚠️ "+str(e)+"\\n\\nEnvie a lista corrigida ou use /cancelar.")
+        await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
         return
     await state.update_data(batch_items=items)
     await state.set_state(B.preview)
@@ -126,12 +126,12 @@ async def send_batch_preview(m,state,raw):
     for x in items[:35]:
         lines.append(f"• {x['name']} | {x['size']} | {x['color']} | Qtd {x['qty']} | Custo {money(x['cost'])} | Venda {money(x['price'])}")
     if len(items)>35: lines.append(f"... e mais {len(items)-35} variações.")
-    lines.append("\\nConfira tudo. Só será salvo depois da confirmação.")
-    await m.answer("\\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
+    lines.append("\nConfira tudo. Só será salvo depois da confirmação.")
+    await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
 
 async def batch_begin(q,state):
     await state.clear();await state.set_state(B.text)
-    await q.message.answer("Envie todos os produtos em uma única mensagem. Separe cada produto com uma linha em branco.\\n\\nExemplo:\\nCamiseta Oversized\\nCategoria: Camisetas\\nCores: Preto e Branco\\nTamanhos: P, M, G\\nPreto: P=2, M=3, G=1\\nBranco: P=1, M=2, G=2\\nCusto: 60,00\\nVenda: 80,00\\n\\nO bot mostrará uma prévia antes de salvar. Digite /cancelar para sair.")
+    await q.message.answer("Envie todos os produtos em uma única mensagem. Separe cada produto com uma linha em branco.\n\nExemplo:\nCamiseta Oversized\nCategoria: Camisetas\nCores: Preto e Branco\nTamanhos: P, M, G\nPreto: P=2, M=3, G=1\nBranco: P=1, M=2, G=2\nCusto: 60,00\nVenda: 80,00\n\nO bot mostrará uma prévia antes de salvar. Digite /cancelar para sair.")
     await q.answer()
 
 async def batch_text(m,state):
@@ -139,7 +139,7 @@ async def batch_text(m,state):
 
 async def photo_help(q,state):
     await state.clear()
-    await q.message.answer("📷 Envie uma foto nítida da sua lista, com boa iluminação e sem cortes. Vou tentar ler o texto com OCR gratuito e mostrar uma prévia antes de salvar.\\n\\nA leitura de letra manuscrita pode falhar; confira especialmente números, tamanhos e preços. Se algo não ficar claro, o cadastro não será confirmado automaticamente.")
+    await q.message.answer("📷 Envie uma foto nítida da sua lista, com boa iluminação e sem cortes. Vou tentar ler o texto com OCR gratuito e mostrar uma prévia antes de salvar.\n\nA leitura de letra manuscrita pode falhar; confira especialmente números, tamanhos e preços. Se algo não ficar claro, o cadastro não será confirmado automaticamente.")
     await q.answer()
 
 async def photo_batch(m,state):
@@ -156,7 +156,7 @@ async def photo_batch(m,state):
         img=ImageEnhance.Sharpness(img).enhance(2)
         text_read=pytesseract.image_to_string(img,lang="por+eng",config="--psm 6")
         if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
-        await m.answer("📝 Texto reconhecido pela foto:\\n\\n"+text_read[:3500])
+        await m.answer("📝 Texto reconhecido pela foto:\n\n"+text_read[:3500])
         await send_batch_preview(m,state,text_read)
     except Exception as e:
         logging.exception("Falha no OCR")
@@ -166,27 +166,21 @@ async def batch_save(q,state):
     data=await state.get_data();items=data.get("batch_items",[])
     if not items:
         await state.clear();await q.message.answer("Prévia não encontrada. Comece novamente.",reply_markup=menu());await q.answer();return
-    p=await db();saved=0;duplicates=0
+    p=await db();saved=0;duplicates=0;new_rows=[]
     async with p.acquire() as c:
         async with c.transaction():
             for x in items:
                 cat_id=None
                 if x.get("category"):
                     cat_id=await c.fetchval("SELECT id FROM categories WHERE lower(name)=lower($1)",x["category"])
-                try:
-                    r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",cat_id,x["name"],x["size"],x["color"],x["qty"],Decimal(x["cost"]),Decimal(x["price"]))
+                r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(product_name,size,color) DO NOTHING RETURNING *",cat_id,x["name"],x["size"],x["color"],x["qty"],Decimal(x["cost"]),Decimal(x["price"]))
+                if r:
                     if x["qty"]: await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,'ENTRADA',$2,'Cadastro em lote')",r["id"],x["qty"])
-                    saved+=1
-                except asyncpg.UniqueViolationError:
-                    duplicates+=1
+                    saved+=1;new_rows.append(r)
+                else: duplicates+=1
     await state.clear()
-    await q.message.answer(f"✅ Cadastro em lote concluído!\\nNovas variações: {saved}\\nJá existentes ignoradas: {duplicates}",reply_markup=menu())
-    async with p.acquire() as c:
-        rows=await c.fetch("SELECT * FROM variants WHERE quantity<=$1 ORDER BY id DESC LIMIT 100",LIMIT)
-    for r in rows:
-        if r["id"]:
-            # alert only newly inserted products is handled by the next inventory report
-            pass
+    await q.message.answer(f"✅ Cadastro em lote concluído!\nNovas variações: {saved}\nJá existentes ignoradas: {duplicates}",reply_markup=menu())
+    for r in new_rows: await alert(q.bot,r)
     await q.answer()
 
 async def batch_cancel(q,state):
