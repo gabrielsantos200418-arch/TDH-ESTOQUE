@@ -9,6 +9,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message, CallbackQuery
+from PIL import Image, ImageOps, ImageEnhance
+import pytesseract
+import io, re, unicodedata
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO)
@@ -18,6 +21,7 @@ LIMIT=int(os.getenv("LOW_STOCK_LIMIT","2")); pool=None
 class P(StatesGroup):
     name=State(); size=State(); color=State(); qty=State(); cost=State(); price=State()
 class C(StatesGroup): name=State()
+class B(StatesGroup): text=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
 
 def keyboard(items):
@@ -25,7 +29,7 @@ def keyboard(items):
     for label,data in items: b.button(text=label,callback_data=data)
     b.adjust(1); return b.as_markup()
 def menu():
-    return keyboard([("➕ Cadastrar produto","product"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
+    return keyboard([("➕ Cadastrar produto","product"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
 def money(x): return ("R$ "+f"{Decimal(x):,.2f}").replace(",","X").replace(".",",").replace("X",".")
 def parse_money(x): return Decimal(x.strip().replace("R$","").replace(".","").replace(",",".").strip())
 async def db():
@@ -47,6 +51,147 @@ async def setup():
         DROP TRIGGER IF EXISTS tdh_code_trigger ON variants;
         CREATE TRIGGER tdh_code_trigger BEFORE INSERT ON variants FOR EACH ROW EXECUTE FUNCTION tdh_code();
         """)
+
+
+def norm(s):
+    s=unicodedata.normalize("NFKD",s.lower())
+    return "".join(ch for ch in s if not unicodedata.combining(ch)).strip()
+
+def split_values(s):
+    return [x.strip() for x in re.split(r"[,;/]|\\be\\b",s,flags=re.I) if x.strip()]
+
+def parse_batch(raw):
+    raw=raw.replace("\\r","").strip()
+    blocks=[b.strip() for b in re.split(r"\\n\\s*\\n+",raw) if b.strip()]
+    products=[]
+    for block in blocks:
+        lines=[x.strip(" •\\t") for x in block.splitlines() if x.strip()]
+        if not lines: continue
+        name=lines[0].strip("#-* :")
+        fields={}
+        qty_by_color={}
+        for line in lines[1:]:
+            if ":" not in line: continue
+            k,v=line.split(":",1); key=norm(k); val=v.strip()
+            if key in ("produto","nome"): name=val
+            elif key in ("categoria","categoria do produto"): fields["category"]=val
+            elif key in ("tamanho","tamanhos"): fields["sizes"]=split_values(val)
+            elif key in ("cor","cores"): fields["colors"]=split_values(val)
+            elif key in ("custo","preco de custo","valor de custo"): fields["cost"]=val
+            elif key in ("venda","preco","preco de venda"): fields["price"]=val
+            elif key.startswith("quantidade") or key in ("qtd","estoque"):
+                pairs=re.findall(r"([\\wÀ-ÿ-]+)\\s*=\\s*(\\d+)",val)
+                if pairs: qty_by_color[key.replace("quantidades","").replace("quantidade","").strip() or "geral"]={norm(a):int(b) for a,b in pairs}
+                else: fields["quantities"]=[int(x) for x in re.findall(r"\\d+",val)]
+            elif re.match(r"^[\\wÀ-ÿ -]+$",k) and re.search(r"\\w+\\s*=\\s*\\d+",val):
+                qty_by_color[norm(k)]={norm(a):int(b) for a,b in re.findall(r"([\\wÀ-ÿ-]+)\\s*=\\s*(\\d+)",val)}
+        if not name or not fields.get("sizes") or not fields.get("colors") or "cost" not in fields or "price" not in fields:
+            raise ValueError(f"Não consegui identificar todos os dados de '{name}'. Informe tamanhos, cores, custo e venda.")
+        try:
+            cost=parse_money(fields["cost"]); price=parse_money(fields["price"])
+            if cost<0 or price<0: raise ValueError()
+        except Exception: raise ValueError(f"Preço inválido em '{name}'. Use, por exemplo, 60,00.")
+        sizes=fields["sizes"]; colors=fields["colors"]; variations=[]
+        if qty_by_color:
+            for color in colors:
+                qmap=qty_by_color.get(norm(color),qty_by_color.get("geral"))
+                if qmap is None: raise ValueError(f"Faltam quantidades para a cor {color} de '{name}'.")
+                for size in sizes:
+                    q=qmap.get(norm(size))
+                    if q is None: raise ValueError(f"Falta a quantidade de {size}/{color} em '{name}'.")
+                    variations.append({"name":name,"category":fields.get("category"),"size":size,"color":color,"qty":q,"cost":str(cost),"price":str(price)})
+        elif fields.get("quantities") and len(fields["quantities"])==len(sizes)*len(colors):
+            vals=fields["quantities"]; idx=0
+            for color in colors:
+                for size in sizes:
+                    variations.append({"name":name,"category":fields.get("category"),"size":size,"color":color,"qty":vals[idx],"cost":str(cost),"price":str(price)});idx+=1
+        elif fields.get("quantities") and len(colors)==1 and len(fields["quantities"])==len(sizes):
+            for size,q in zip(sizes,fields["quantities"]):
+                variations.append({"name":name,"category":fields.get("category"),"size":size,"color":colors[0],"qty":q,"cost":str(cost),"price":str(price)})
+        else:
+            raise ValueError(f"Informe quantidades por tamanho e cor para '{name}'. Ex.: Preto: P=2, M=3.")
+        products.extend(variations)
+    if not products: raise ValueError("Não encontrei produtos na mensagem.")
+    if len(products)>100: raise ValueError("O limite é de 100 variações por cadastro.")
+    return products
+
+async def send_batch_preview(m,state,raw):
+    try: items=parse_batch(raw)
+    except ValueError as e:
+        await m.answer("⚠️ "+str(e)+"\\n\\nEnvie a lista corrigida ou use /cancelar.")
+        return
+    await state.update_data(batch_items=items)
+    await state.set_state(B.preview)
+    lines=["🧠 PRÉVIA DO CADASTRO",f"Variações identificadas: {len(items)}",""]
+    for x in items[:35]:
+        lines.append(f"• {x['name']} | {x['size']} | {x['color']} | Qtd {x['qty']} | Custo {money(x['cost'])} | Venda {money(x['price'])}")
+    if len(items)>35: lines.append(f"... e mais {len(items)-35} variações.")
+    lines.append("\\nConfira tudo. Só será salvo depois da confirmação.")
+    await m.answer("\\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
+
+async def batch_begin(q,state):
+    await state.clear();await state.set_state(B.text)
+    await q.message.answer("Envie todos os produtos em uma única mensagem. Separe cada produto com uma linha em branco.\\n\\nExemplo:\\nCamiseta Oversized\\nCategoria: Camisetas\\nCores: Preto e Branco\\nTamanhos: P, M, G\\nPreto: P=2, M=3, G=1\\nBranco: P=1, M=2, G=2\\nCusto: 60,00\\nVenda: 80,00\\n\\nO bot mostrará uma prévia antes de salvar. Digite /cancelar para sair.")
+    await q.answer()
+
+async def batch_text(m,state):
+    await send_batch_preview(m,state,m.text or "")
+
+async def photo_help(q,state):
+    await state.clear()
+    await q.message.answer("📷 Envie uma foto nítida da sua lista, com boa iluminação e sem cortes. Vou tentar ler o texto com OCR gratuito e mostrar uma prévia antes de salvar.\\n\\nA leitura de letra manuscrita pode falhar; confira especialmente números, tamanhos e preços. Se algo não ficar claro, o cadastro não será confirmado automaticamente.")
+    await q.answer()
+
+async def photo_batch(m,state):
+    if not m.photo:
+        await m.answer("Envie uma imagem como foto.")
+        return
+    try:
+        file=await m.bot.get_file(m.photo[-1].file_id)
+        stream=io.BytesIO()
+        await m.bot.download_file(file.file_path,destination=stream)
+        stream.seek(0)
+        img=Image.open(stream).convert("L")
+        img=ImageOps.autocontrast(img)
+        img=ImageEnhance.Sharpness(img).enhance(2)
+        text_read=pytesseract.image_to_string(img,lang="por+eng",config="--psm 6")
+        if not text_read.strip(): raise ValueError("Não consegui ler o texto da imagem.")
+        await m.answer("📝 Texto reconhecido pela foto:\\n\\n"+text_read[:3500])
+        await send_batch_preview(m,state,text_read)
+    except Exception as e:
+        logging.exception("Falha no OCR")
+        await m.answer("Não consegui processar essa foto. Tente outra mais nítida ou envie os dados digitados. Se a foto estiver manuscrita, escreva os números e preços com bastante clareza.")
+
+async def batch_save(q,state):
+    data=await state.get_data();items=data.get("batch_items",[])
+    if not items:
+        await state.clear();await q.message.answer("Prévia não encontrada. Comece novamente.",reply_markup=menu());await q.answer();return
+    p=await db();saved=0;duplicates=0
+    async with p.acquire() as c:
+        async with c.transaction():
+            for x in items:
+                cat_id=None
+                if x.get("category"):
+                    cat_id=await c.fetchval("SELECT id FROM categories WHERE lower(name)=lower($1)",x["category"])
+                try:
+                    r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",cat_id,x["name"],x["size"],x["color"],x["qty"],Decimal(x["cost"]),Decimal(x["price"]))
+                    if x["qty"]: await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,'ENTRADA',$2,'Cadastro em lote')",r["id"],x["qty"])
+                    saved+=1
+                except asyncpg.UniqueViolationError:
+                    duplicates+=1
+    await state.clear()
+    await q.message.answer(f"✅ Cadastro em lote concluído!\\nNovas variações: {saved}\\nJá existentes ignoradas: {duplicates}",reply_markup=menu())
+    async with p.acquire() as c:
+        rows=await c.fetch("SELECT * FROM variants WHERE quantity<=$1 ORDER BY id DESC LIMIT 100",LIMIT)
+    for r in rows:
+        if r["id"]:
+            # alert only newly inserted products is handled by the next inventory report
+            pass
+    await q.answer()
+
+async def batch_cancel(q,state):
+    await state.clear();await q.message.answer("Cadastro em lote cancelado. Nada foi salvo.",reply_markup=menu());await q.answer()
+
 async def alert(bot,r):
     if r["quantity"]>LIMIT:return
     p=await db()
@@ -163,6 +308,10 @@ async def callbacks(q,state):
     d=q.data
     if d=="home":await state.clear();await q.message.answer("Menu principal — TDH Estoque",reply_markup=menu());await q.answer()
     elif d=="product":await product_begin(q,state)
+    elif d=="batch":await batch_begin(q,state)
+    elif d=="photohelp":await photo_help(q,state)
+    elif d=="batchsave":await batch_save(q,state)
+    elif d=="batchcancel":await batch_cancel(q,state)
     elif d.startswith("cat:"):
         await state.update_data(category_id=int(d.split(":")[1]) or None);await state.set_state(P.name);await q.message.answer("Nome do produto:");await q.answer()
     elif d=="catadd":await cat_begin(q,state)
@@ -181,7 +330,7 @@ async def main():
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
-    dp.message.register(cat_save,C.name);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
+    dp.message.register(cat_save,C.name);dp.message.register(batch_text,B.text);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
     dp.message.register(move_code,M.code);dp.message.register(move_qty,M.qty);dp.message.register(move_note,M.note);dp.callback_query.register(callbacks)
     logging.info("TDH Estoque iniciado.");await dp.start_polling(bot)
 if __name__=="__main__":asyncio.run(main())
