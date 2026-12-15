@@ -351,8 +351,27 @@ async def send_batch_preview(m,state,raw):
     await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
 
 async def batch_begin(q,state):
-    await state.clear();await state.set_state(B.text)
-    await q.message.answer("Envie todos os produtos em uma única mensagem. Separe cada produto com uma linha em branco.\n\nExemplo:\nCamiseta Oversized\nCategoria: Camisetas\nCores: Preto e Branco\nTamanhos: P, M, G\nPreto: P=2, M=3, G=1\nBranco: P=1, M=2, G=2\nCusto: 60,00\nVenda: 80,00\n\nO bot mostrará uma prévia antes de salvar. Digite /cancelar para sair.")
+    await state.clear()
+    p=await db()
+    async with p.acquire() as c: cats=await c.fetch("SELECT id,name FROM categories ORDER BY name")
+    buttons=[(r["name"],f"batchcat:{r['id']}") for r in cats[:70]]
+    buttons.append(("📌 Categoria informada no texto / criar automaticamente","batchcat:auto"))
+    buttons.append(("⬅️ Menu","home"))
+    await state.set_state(B.category)
+    await q.message.answer("🧠 CADASTRO EM LOTE\n\nEscolha uma categoria existente ou deixe que o texto informe/crie a categoria automaticamente. Se você escrever uma categoria na lista, ela terá prioridade.",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def batch_choose_category(q,state,category_id):
+    category_name=None
+    if category_id:
+        p=await db()
+        async with p.acquire() as c: category_name=await c.fetchval("SELECT name FROM categories WHERE id=$1",category_id)
+        if not category_name:
+            await q.answer("Categoria não encontrada.",show_alert=True)
+            return
+    await state.update_data(batch_category_id=category_id,batch_category_name=category_name)
+    await state.set_state(B.text)
+    await q.message.answer("Envie a lista em texto, sem precisar seguir um modelo rígido.\n\nExemplo:\nTexturizada\nCamisas Texturizada\nBege (gola branca)\n1= M, 1=GG\n40,00\n79,90\n\nSe enviar vários produtos, separe cada produto com uma linha em branco. A categoria escrita no texto substitui a escolhida; se for nova, será criada automaticamente. Vou mostrar uma prévia antes de salvar. Digite /cancelar para sair.")
     await q.answer()
 
 async def batch_text(m,state):
