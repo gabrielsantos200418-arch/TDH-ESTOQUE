@@ -275,7 +275,79 @@ def parse_loose_batch(raw, default_category=None):
         return output
     return None
 
+def parse_arrow_batch(raw, default_category=None):
+    """Lê listas visuais: título do produto e linhas Cor -> quantidade tamanho."""
+    lines=[re.sub(r"^[•*>-]\s*","",x.replace("\u00a0"," ").strip()) for x in raw.replace("\r","").splitlines()]
+    lines=[re.sub(r"\s+"," ",x).strip() for x in lines if x.strip()]
+    if not lines: return None
+    size_pattern=r"PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|3[6-9]|4[0-9]|5[0-2]"
+    arrow=re.compile(r"^(.+?)\s*(?:→|➜|➝|->|=>|»|›|>)\s*(.+)$",re.I)
+    output=[]; current_name=None; current_category=default_category
+    for line in lines:
+        match=arrow.match(line)
+        if match:
+            if not current_name:
+                return None
+            color=match.group(1).strip(" :;-")
+            right=match.group(2).strip()
+            sizes=list(re.finditer(rf"(?<!\w)({size_pattern})(?!\w)",right,re.I))
+            if not sizes:
+                return None
+            # O número isolado no lado direito é a quantidade; se ausente, não adivinha.
+            nums=list(re.finditer(r"(?<!\w)\d+(?!\w)",right))
+            qty_match=None
+            for n in nums:
+                if not any(n.start()>=s.start() and n.end()<=s.end() for s in sizes):
+                    qty_match=n
+            if not qty_match:
+                return None
+            qty=int(qty_match.group())
+            size=sizes[-1].group().upper()
+            output.append({"name":current_name,"category":current_category,"size":size,
+                           "color":color,"qty":qty,"cost":None,"price":None})
+            continue
+        # Cabeçalho de produto pode ser seguido de muitas cores; aceita qualquer ordem dos dados.
+        label=re.match(r"^(?:produto|nome)\s*[:=]\s*(.+)$",line,re.I)
+        category=re.match(r"^categoria\s*[:=]\s*(.+)$",line,re.I)
+        if label:
+            current_name=label.group(1).strip()
+        elif category:
+            current_category=category.group(1).strip()
+        elif re.match(r"^(?:custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\s*[:=]",line,re.I):
+            # Os preços explícitos são processados pelo parser tradicional.
+            return None
+        else:
+            # Título simples: nome do próximo produto. Se for continuação sem seta,
+            # a última linha descritiva torna-se o título atual.
+            current_name=line.strip(" :;-")
+            current_category=default_category
+    if output and len(output)<=100:
+        return output
+    return None
+
+
+def infer_category_name(product_name):
+    """Inferência conservadora pela família do produto."""
+    name=norm(product_name)
+    rules=[
+        (("short","shorts"),"Shorts"),
+        (("bermuda","bermudas"),"Bermudas"),
+        (("camisa polo","polo"),"Camisas Polo"),
+        (("camisa","camiseta","camisetas","camisas"),"Camisetas e camisas"),
+        (("calça","calca","calças","calcas"),"Calças"),
+        (("jaqueta","casaco","moletom"),"Casacos e jaquetas"),
+        (("meia","meias"),"Meias"),
+        (("cueca","cuecas"),"Cuecas"),
+    ]
+    for terms,category in rules:
+        if any(re.search(rf"\b{re.escape(norm(term))}\b",name) for term in terms):
+            return category
+    return None
+
+
 def parse_batch(raw, default_category=None):
+    arrow_items=parse_arrow_batch(raw,default_category)
+    if arrow_items is not None: return arrow_items
     raw=raw.replace("\r","").strip()
     loose_items=parse_loose_batch(raw,default_category)
     if loose_items is not None: return loose_items
@@ -342,9 +414,17 @@ async def resolve_batch_prices(items, data):
     """Completa preços ausentes com valores consistentes já cadastrados."""
     p=await db()
     async with p.acquire() as c:
+        categories=await c.fetch("SELECT id,name FROM categories ORDER BY name")
         for item in items:
             category_name=(item.get("category") or data.get("batch_category_name") or "").strip()
             product_name=item["name"].strip()
+            if not category_name:
+                inferred=infer_category_name(product_name)
+                if inferred:
+                    # Reaproveita categoria existente equivalente antes de criar uma nova.
+                    match=next((r["name"] for r in categories if norm(r["name"])==norm(inferred)),None)
+                    category_name=match or inferred
+                    item["category"]=category_name
             # Prioridade 1: histórico do próprio produto.
             rows=await c.fetch("""
                 SELECT MIN(cost) AS min_cost,MAX(cost) AS max_cost,
