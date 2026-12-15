@@ -61,8 +61,59 @@ def norm(s):
 def split_values(s):
     return [x.strip() for x in re.split(r"[,;/]|\be\b",s,flags=re.I) if x.strip()]
 
+def parse_rows_batch(raw):
+    """Aceita uma variação por linha: Produto - Cor - Tamanho - Qtd - Custo - Venda."""
+    lines=[re.sub(r"^[•*\\-\\s]+","",x).strip() for x in raw.replace("\\r","").splitlines()]
+    lines=[x for x in lines if x]
+    if not lines:
+        return None
+
+    # Também aceita um título isolado seguido por: Cor - Tamanho - Qtd - Custo - Venda.
+    default_name=None
+    if len(lines)>1 and len(re.split(r"\\s+[-–—|]\\s+",lines[0]))==1:
+        default_name=lines[0]
+        lines=lines[1:]
+
+    products=[]
+    for line in lines:
+        parts=[x.strip() for x in re.split(r"\\s+[-–—|]\\s+",line)]
+        if len(parts)==6:
+            name,color,size,qty,cost,price=parts
+        elif len(parts)==5 and default_name:
+            color,size,qty,cost,price=parts
+            name=default_name
+        else:
+            return None
+        try:
+            quantity=int(re.sub(r"[^0-9]","",qty))
+            unit_cost=parse_money(cost)
+            sale_price=parse_money(price)
+            if quantity<0 or unit_cost<0 or sale_price<0:
+                raise ValueError()
+        except Exception:
+            raise ValueError(f"Não consegui interpretar a quantidade ou os preços desta linha: {line}")
+        if not name or not color or not size:
+            raise ValueError(f"Faltou nome, cor ou tamanho nesta linha: {line}")
+        products.append({
+            "name":name.strip(),
+            "category":None,
+            "size":size.strip().upper(),
+            "color":color.strip(),
+            "qty":quantity,
+            "cost":str(unit_cost),
+            "price":str(sale_price)
+        })
+    if products:
+        if len(products)>100:
+            raise ValueError("O limite é de 100 variações por cadastro.")
+        return products
+    return None
+
 def parse_batch(raw):
-    raw=raw.replace("\r","").strip()
+    raw=raw.replace("\\r","").strip()
+    row_items=parse_rows_batch(raw)
+    if row_items is not None:
+        return row_items
     blocks=[b.strip() for b in re.split(r"\n\s*\n+",raw) if b.strip()]
     products=[]
     for block in blocks:
