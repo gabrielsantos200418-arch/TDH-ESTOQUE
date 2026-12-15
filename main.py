@@ -110,11 +110,114 @@ def parse_rows_batch(raw):
         return products
     return None
 
+
+def parse_flexible_rows(raw):
+    """Extrai variações mesmo com rótulos, separadores e espaços diferentes."""
+    lines = [re.sub(r"^[•*>\-\s]+", "", x.replace("\u00a0", " ").strip()) for x in raw.splitlines()]
+    lines = [re.sub(r"\s+", " ", x).strip() for x in lines if x.strip()]
+    if not lines:
+        return None
+
+    # Linhas com dois valores monetários: identifica os valores sem depender
+    # de R$, ponto, vírgula ou espaços específicos.
+    money_re = re.compile(r"(?:R\s*\$\s*)?-?\d+(?:[.,]\d{1,2})")
+    size_re = re.compile(r"^(?:PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|36|38|40|42|44|46|48|50|52)$", re.I)
+    output = []
+    default_name = None
+
+    # Título sozinho pode servir de nome padrão para as linhas seguintes.
+    if len(lines) > 1 and not money_re.search(lines[0]) and not re.search(r"\b(?:tamanho|cor|qtd|quantidade|custo|venda)\b", lines[0], re.I):
+        default_name = lines[0]
+
+    for original in lines:
+        line = original
+        if line == default_name:
+            continue
+
+        # Primeiro tenta formato separado por hífen, travessão, barra vertical,
+        # ponto e vírgula ou tabulação. Hífens internos (Verde-musgo) são preservados.
+        parts = [p.strip(" :\t") for p in re.split(r"\s+(?:[-–—|;]|\t)\s*", line) if p.strip()]
+        name = color = size = qty = cost = price = None
+
+        # Rótulos explícitos podem aparecer em qualquer ordem.
+        labeled = {}
+        for key, value in re.findall(r"\b(produto|nome|cor|tamanho|tam|qtd|quantidade|custo|preço de custo|preco de custo|venda|preço|preco)\s*[:=]\s*([^,;|]+)", line, re.I):
+            k = norm(key)
+            if k in ("produto", "nome"): labeled["name"] = value.strip()
+            elif k == "cor": labeled["color"] = value.strip()
+            elif k in ("tamanho", "tam"): labeled["size"] = value.strip()
+            elif k in ("qtd", "quantidade"): labeled["qty"] = value.strip()
+            elif "custo" in k: labeled["cost"] = value.strip()
+            elif k in ("venda", "preco", "preco"): labeled["price"] = value.strip()
+
+        if labeled:
+            name = labeled.get("name", default_name)
+            color = labeled.get("color")
+            size = labeled.get("size")
+            qty = labeled.get("qty")
+            cost = labeled.get("cost")
+            price = labeled.get("price")
+
+        if not (name and color and size and qty is not None and cost and price):
+            # Extrai os dois preços mais prováveis no fim da linha.
+            money_matches = list(money_re.finditer(line))
+            if len(money_matches) >= 2:
+                cost_match, price_match = money_matches[-2], money_matches[-1]
+                cost, price = cost_match.group(), price_match.group()
+                left = line[:cost_match.start()] + " " + line[price_match.end():]
+                # A quantidade é o inteiro isolado mais próximo dos dados.
+                qty_matches = list(re.finditer(r"(?<![\w])\d+(?![\w])", left))
+                if qty_matches:
+                    qmatch = qty_matches[-1]
+                    qty = qmatch.group()
+                    left = left[:qmatch.start()] + " " + left[qmatch.end():]
+                # O tamanho é reconhecido por tokens comuns de vestuário.
+                tokens = list(re.finditer(r"(?<!\w)(PP|P|M|G|GG|XG|XGG|XXG|EG|Único|Unico|U|3[6-9]|4[0-9]|5[0-2])(?!\w)", left, re.I))
+                if tokens:
+                    sm = tokens[-1]
+                    size = sm.group().upper()
+                    left = left[:sm.start()] + " " + left[sm.end():]
+                # Limpa conectores e separadores; o texto restante contém produto/cor.
+                left = re.sub(r"\b(?:produto|nome|cor|tamanho|tam|qtd|quantidade|custo|venda|preço|preco)\b", " ", left, flags=re.I)
+                left = re.sub(r"[:=|;,]+", " ", left)
+                left = re.sub(r"\s+", " ", left).strip(" -–—")
+                words = [w for w in re.split(r"\s+-\s+|\s+–\s+|\s+—\s+|\s{2,}", left) if w.strip()]
+                if len(words) >= 2:
+                    name, color = words[0].strip(), " ".join(words[1:]).strip()
+                elif default_name and left:
+                    name, color = default_name, left
+                elif len(parts) >= 2 and left:
+                    name, color = parts[0], parts[1]
+                elif left:
+                    name = left
+                    color = labeled.get("color")
+
+        try:
+            if not (name and color and size and qty is not None and cost and price):
+                return None
+            quantity = int(re.sub(r"\D", "", str(qty)))
+            unit_cost, sale_price = parse_money(str(cost)), parse_money(str(price))
+            if quantity < 0 or unit_cost < 0 or sale_price < 0:
+                return None
+        except Exception:
+            return None
+
+        output.append({"name": str(name).strip(), "category": None, "size": str(size).strip().upper(),
+                       "color": str(color).strip(), "qty": quantity, "cost": str(unit_cost), "price": str(sale_price)})
+
+    if output and len(output) <= 100:
+        return output
+    return None
+
+
 def parse_batch(raw):
     raw=raw.replace("\r","").strip()
     row_items=parse_rows_batch(raw)
     if row_items is not None:
         return row_items
+    flexible_items=parse_flexible_rows(raw)
+    if flexible_items is not None:
+        return flexible_items
     blocks=[b.strip() for b in re.split(r"\n\s*\n+",raw) if b.strip()]
     products=[]
     for block in blocks:
