@@ -255,19 +255,21 @@ def parse_loose_batch(raw, default_category=None):
         if "category" not in fields: fields["category"]=default_category
         if "cost" not in fields and prices: fields["cost"]=prices.pop(0)
         if "price" not in fields and prices: fields["price"]=prices.pop(0)
-        if not fields.get("name") or not fields.get("color") or not fields.get("cost") or not fields.get("price"): return None
+        if not fields.get("name") or not fields.get("color"): return None
         if not quantities:
             for line in lines:
                 for z,q in re.findall(rf"(?<!\w)({size_pattern})\s*[:=]\s*(\d+)(?!\w)",line,re.I):
                     quantities.append((z.upper(),int(q)))
         if not quantities: return None
         try:
-            cost=parse_money(str(fields["cost"])); price=parse_money(str(fields["price"]))
-            if cost<0 or price<0: raise ValueError()
+            cost=parse_money(str(fields["cost"])) if fields.get("cost") else None
+            price=parse_money(str(fields["price"])) if fields.get("price") else None
+            if cost is not None and cost<0: raise ValueError()
+            if price is not None and price<0: raise ValueError()
         except Exception: raise ValueError(f"Preço inválido no produto {fields['name']}.")
         for size,qty in quantities:
             if qty<0: raise ValueError("A quantidade não pode ser negativa.")
-            output.append({"name":fields["name"].strip(),"category":(fields.get("category") or None),"size":size.upper(),"color":fields["color"].strip(),"qty":qty,"cost":str(cost),"price":str(price)})
+            output.append({"name":fields["name"].strip(),"category":(fields.get("category") or None),"size":size.upper(),"color":fields["color"].strip(),"qty":qty,"cost":str(cost) if cost is not None else None,"price":str(price) if price is not None else None})
     if output:
         if len(output)>100: raise ValueError("O limite é de 100 variações por cadastro.")
         return output
@@ -336,9 +338,71 @@ def parse_batch(raw, default_category=None):
     if len(products)>100: raise ValueError("O limite é de 100 variações por cadastro.")
     return products
 
+async def resolve_batch_prices(items, data):
+    """Completa preços ausentes com valores consistentes já cadastrados."""
+    p=await db()
+    async with p.acquire() as c:
+        for item in items:
+            category_name=(item.get("category") or data.get("batch_category_name") or "").strip()
+            product_name=item["name"].strip()
+            # Prioridade 1: histórico do próprio produto.
+            rows=await c.fetch("""
+                SELECT MIN(cost) AS min_cost,MAX(cost) AS max_cost,
+                       MIN(price) AS min_price,MAX(price) AS max_price,
+                       COUNT(*) AS n
+                FROM variants WHERE lower(trim(product_name))=lower(trim($1))
+            """,product_name)
+            row=rows[0] if rows else None
+            source="produto"
+            # Prioridade 2: preços padronizados da categoria reconhecida.
+            if (not row or row["n"]==0 or
+                (item.get("cost") is None and row["min_cost"] != row["max_cost"]) or
+                (item.get("price") is None and row["min_price"] != row["max_price"])):
+                catrow=None
+                if category_name:
+                    catrow=await c.fetchrow("""
+                        SELECT MIN(v.cost) AS min_cost,MAX(v.cost) AS max_cost,
+                               MIN(v.price) AS min_price,MAX(v.price) AS max_price,
+                               COUNT(v.id) AS n
+                        FROM variants v JOIN categories cat ON cat.id=v.category_id
+                        WHERE lower(trim(cat.name))=lower(trim($1))
+                    """,category_name)
+                if catrow and catrow["n"]:
+                    if not row or row["n"]==0:
+                        row=catrow; source="categoria"
+                    else:
+                        # Preserva qualquer preço uniforme do produto; completa apenas o que faltar pela categoria.
+                        if item.get("cost") is None and row["min_cost"] == row["max_cost"]:
+                            pass
+                        elif item.get("cost") is None and catrow["min_cost"] == catrow["max_cost"]:
+                            row=dict(row); row["min_cost"]=catrow["min_cost"]; row["max_cost"]=catrow["max_cost"]
+                        if item.get("price") is None and row["min_price"] != row["max_price"] and catrow["min_price"] == catrow["max_price"]:
+                            row=dict(row); row["min_price"]=catrow["min_price"]; row["max_price"]=catrow["max_price"]
+                elif catrow and catrow["n"]==0:
+                    catrow=None
+            if row and row["n"]:
+                if item.get("cost") is None and row["min_cost"] == row["max_cost"]:
+                    item["cost"]=str(row["min_cost"])
+                    item["cost_source"]=source
+                if item.get("price") is None and row["min_price"] == row["max_price"]:
+                    item["price"]=str(row["min_price"])
+                    item["price_source"]=source
+            missing=[]
+            if item.get("cost") is None: missing.append("custo")
+            if item.get("price") is None: missing.append("venda")
+            if missing:
+                raise ValueError(
+                    f"Não encontrei um preço único para {product_name} "
+                    f"(categoria: {category_name or 'não informada'}). "
+                    f"Informe o preço de {' e '.join(missing)} na lista ou cadastre primeiro uma variação com esses valores."
+                )
+    return items
+
 async def send_batch_preview(m,state,raw):
     data=await state.get_data()
-    try: items=parse_batch(raw,data.get('batch_category_name'))
+    try:
+        items=parse_batch(raw,data.get('batch_category_name'))
+        items=await resolve_batch_prices(items,data)
     except ValueError as e:
         await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
         return
