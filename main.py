@@ -25,13 +25,15 @@ class C(StatesGroup): name=State()
 class B(StatesGroup): text=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
 class Q(StatesGroup): name=State(); color=State(); size=State(); qty=State(); cost=State(); price=State(); preview=State()
+class E(StatesGroup):
+    search=State(); value=State(); category_name=State()
 
 def keyboard(items):
     b=InlineKeyboardBuilder()
     for label,data in items: b.button(text=label,callback_data=data)
     b.adjust(1); return b.as_markup()
 def menu():
-    return keyboard([("➕ Cadastrar produto","product"),("⚡ Nova variação de produto","quick"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("🗂️ Organizar produtos","orgbegin"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
+    return keyboard([("➕ Cadastrar produto","product"),("⚡ Nova variação de produto","quick"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("🗂️ Organizar produtos","orgbegin"),("✏️ Editar produto","editbegin"),("📝 Editar categoria","editcatbegin"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
 def money(x): return ("R$ "+f"{Decimal(x):,.2f}").replace(",","X").replace(".",",").replace("X",".")
 def parse_money(x): return Decimal(x.strip().replace("R$","").replace(".","").replace(",",".").strip())
 async def db():
@@ -479,10 +481,179 @@ async def organize_move_product(q,state,index):
     await q.message.answer(f"✅ Produto organizado!\n\nProduto: {item['name']}\nCategoria: {data['org_category_name']}\nVariações atualizadas: {count}\n\nNenhum código, estoque, tamanho, cor ou preço foi alterado.",reply_markup=keyboard([("🗂️ Organizar outro produto","orgbegin"),("⬅️ Menu","home")]))
     await q.answer()
 
+async def edit_product_begin(q,state):
+    await state.clear()
+    await state.set_state(E.search)
+    await q.message.answer("✏️ EDITAR PRODUTO\n\nDigite o nome do produto ou o código TDH-000001 para localizar o cadastro:")
+    await q.answer()
+
+async def edit_product_search(m,state):
+    term=(m.text or "").strip()
+    if not term:
+        await m.answer("Digite um nome ou código válido.")
+        return
+    p=await db()
+    async with p.acquire() as c:
+        rows=await c.fetch("""
+            SELECT id,code,product_name,size,color,quantity,cost,price
+            FROM variants
+            WHERE code ILIKE $1 OR product_name ILIKE $2
+            ORDER BY product_name,size,color LIMIT 80
+        """,term,f"%{term}%")
+    if not rows:
+        await m.answer("Não encontrei esse produto. Confira o nome ou código e tente novamente.")
+        return
+    opts=[{"id":r["id"],"code":r["code"],"name":r["product_name"],"size":r["size"],"color":r["color"],
+           "quantity":r["quantity"],"cost":str(r["cost"]),"price":str(r["price"])} for r in rows]
+    await state.update_data(edit_options=opts)
+    buttons=[(f"{x['name']} | {x['color']} | {x['size']} ({x['code']})",f"editvar:{i}") for i,x in enumerate(opts)]
+    buttons.append(("Cancelar","home"))
+    await m.answer("Selecione a variação exata que deseja editar:",reply_markup=keyboard(buttons))
+
+async def edit_product_fields(q,state,index):
+    data=await state.get_data()
+    opts=data.get("edit_options",[])
+    try: item=opts[index]
+    except (IndexError,TypeError): item=None
+    if not item:
+        await q.message.answer("Seleção expirada. Inicie a edição novamente.")
+        await q.answer()
+        return
+    await state.update_data(edit_item=item)
+    buttons=[
+        ("Nome do produto","editfield:name"),
+        ("Cor","editfield:color"),
+        ("Tamanho","editfield:size"),
+        ("Preço de custo","editfield:cost"),
+        ("Preço de venda","editfield:price"),
+        ("Cancelar","home")
+    ]
+    await q.message.answer(
+        f"Produto: {item['name']}\nCor: {item['color']} | Tamanho: {item['size']}\nCódigo: {item['code']}\nQuantidade atual: {item['quantity']}\nCusto: {money(item['cost'])} | Venda: {money(item['price'])}\n\nO que deseja editar?",
+        reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def edit_product_field_prompt(q,state,field):
+    labels={"name":"nome do produto","color":"cor","size":"tamanho","cost":"preço de custo","price":"preço de venda"}
+    if field not in labels:
+        await q.answer("Campo inválido.",show_alert=True)
+        return
+    await state.update_data(edit_field=field)
+    await state.set_state(E.value)
+    await q.message.answer(f"Digite o novo {labels[field]}:")
+    await q.answer()
+
+async def edit_product_value(m,state):
+    data=await state.get_data()
+    item=data.get("edit_item")
+    field=data.get("edit_field")
+    value=(m.text or "").strip()
+    if not item or not field or not value:
+        await m.answer("Não consegui identificar a edição. Inicie novamente.")
+        return
+    if field=="cost" or field=="price":
+        try:
+            parsed=parse_money(value)
+            if parsed<0: raise ValueError()
+            value=str(parsed)
+        except Exception:
+            await m.answer("Preço inválido. Digite, por exemplo, 55,00.")
+            return
+    else:
+        value=value[:100 if field=="name" else 40].strip()
+        if field=="size": value=value.upper()
+    labels={"name":"Nome","color":"Cor","size":"Tamanho","cost":"Custo","price":"Venda"}
+    await state.update_data(edit_new_value=value)
+    await state.set_state(E.value)
+    old=item[field]
+    display_old=money(old) if field in ("cost","price") else old
+    display_new=money(value) if field in ("cost","price") else value
+    await m.answer(
+        f"CONFIRMAR EDIÇÃO\n\nCódigo: {item['code']}\nCampo: {labels[field]}\nAtual: {display_old}\nNovo: {display_new}\n\nConfirma a alteração?",
+        reply_markup=keyboard([("✅ Salvar alteração","editsave"),("❌ Cancelar","editcancel")])
+    )
+
+async def edit_product_save(q,state):
+    data=await state.get_data()
+    item=data.get("edit_item"); field=data.get("edit_field"); value=data.get("edit_new_value")
+    allowed={"name":"product_name","color":"color","size":"size","cost":"cost","price":"price"}
+    if not item or field not in allowed or value is None:
+        await q.message.answer("Edição expirada. Inicie novamente.")
+        await q.answer()
+        return
+    column=allowed[field]
+    p=await db()
+    try:
+        async with p.acquire() as c:
+            r=await c.fetchrow(f"UPDATE variants SET {column}=$1 WHERE id=$2 RETURNING *",Decimal(value) if field in ("cost","price") else value,item["id"])
+    except asyncpg.UniqueViolationError:
+        await q.message.answer("⚠️ Essa alteração criaria uma combinação duplicada de produto, cor e tamanho. Nenhum dado foi alterado. Escolha outro valor.")
+        await q.answer()
+        return
+    except Exception:
+        logging.exception("Falha ao editar produto.")
+        await q.message.answer("Não consegui salvar a alteração. Nenhum outro dado foi modificado.")
+        await q.answer()
+        return
+    await state.clear()
+    await q.message.answer(
+        f"✅ Produto atualizado!\n\n{r['product_name']} | {r['color']} | {r['size']}\nCódigo: {r['code']}\nQuantidade: {r['quantity']}\nCusto: {money(r['cost'])} | Venda: {money(r['price'])}",
+        reply_markup=keyboard([("✏️ Editar outro produto","editbegin"),("⬅️ Menu","home")])
+    )
+    await q.answer()
+
+async def edit_category_begin(q,state):
+    await state.clear()
+    p=await db()
+    async with p.acquire() as c:
+        rows=await c.fetch("SELECT id,name FROM categories ORDER BY name")
+    if not rows:
+        await q.message.answer("Não há categorias cadastradas para editar.",reply_markup=menu())
+        await q.answer()
+        return
+    buttons=[(r["name"],f"editcat:{r['id']}") for r in rows]
+    buttons.append(("Cancelar","home"))
+    await q.message.answer("📝 EDITAR CATEGORIA\n\nEscolha a categoria cujo nome deseja corrigir:",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def edit_category_select(q,state,category_id):
+    p=await db()
+    async with p.acquire() as c:
+        row=await c.fetchrow("SELECT id,name FROM categories WHERE id=$1",category_id)
+        count=await c.fetchval("SELECT COUNT(*) FROM variants WHERE category_id=$1",category_id)
+    if not row:
+        await q.message.answer("Categoria não encontrada. Abra a opção novamente.")
+        await q.answer()
+        return
+    await state.update_data(edit_category_id=category_id,edit_category_old=row["name"])
+    await state.set_state(E.category_name)
+    await q.message.answer(f"Categoria atual: {row['name']}\nProdutos/variações vinculados: {count}\n\nDigite o novo nome da categoria:")
+    await q.answer()
+
+async def edit_category_save(m,state):
+    data=await state.get_data()
+    name=(m.text or "").strip()[:60]
+    if not name:
+        await m.answer("Digite um nome válido.")
+        return
+    p=await db()
+    try:
+        async with p.acquire() as c:
+            row=await c.fetchrow("UPDATE categories SET name=$1 WHERE id=$2 RETURNING id,name",name,data["edit_category_id"])
+    except asyncpg.UniqueViolationError:
+        await m.answer("Já existe uma categoria com esse nome. Digite outro nome:")
+        return
+    except Exception:
+        logging.exception("Falha ao renomear categoria.")
+        await m.answer("Não consegui alterar o nome da categoria.")
+        return
+    await state.clear()
+    await m.answer(f"✅ Categoria renomeada!\n\nNome anterior: {data['edit_category_old']}\nNovo nome: {row['name']}\n\nOs produtos vinculados continuam nessa categoria.",reply_markup=keyboard([("📝 Editar outra categoria","editcatbegin"),("⬅️ Menu","home")]))
+    
 async def show_categories(t):
     p=await db()
     async with p.acquire() as c: rows=await c.fetch("SELECT name FROM categories ORDER BY name")
-    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("🗂️ Organizar produtos","orgbegin"),("⬅️ Menu","home")]))
+    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("🗂️ Organizar produtos","orgbegin"),("📝 Editar categoria","editcatbegin"),("⬅️ Menu","home")]))
 async def show_reports(t):
     p=await db()
     async with p.acquire() as c:
@@ -712,6 +883,20 @@ async def callbacks(q,state):
     elif d.startswith("orgpick:"):
         try: await organize_move_product(q,state,int(d.split(":")[1]))
         except (ValueError,IndexError): await q.answer("Produto inválido.",show_alert=True)
+    elif d=="editbegin":await edit_product_begin(q,state)
+    elif d.startswith("editvar:"):
+        try: await edit_product_fields(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Variação inválida.",show_alert=True)
+    elif d.startswith("editfield:"):await edit_product_field_prompt(q,state,d.split(":",1)[1])
+    elif d=="editsave":await edit_product_save(q,state)
+    elif d=="editcancel":
+        await state.clear()
+        await q.message.answer("Edição cancelada. Nenhum dado foi alterado.",reply_markup=menu())
+        await q.answer()
+    elif d=="editcatbegin":await edit_category_begin(q,state)
+    elif d.startswith("editcat:"):
+        try: await edit_category_select(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
     elif d=="categories":await show_categories(q.message);await q.answer()
     elif d=="reports":await show_reports(q.message);await q.answer()
     elif d=="history":await show_history(q.message);await q.answer()
@@ -723,7 +908,7 @@ async def main():
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
-    dp.message.register(cat_save,C.name);dp.message.register(quick_name,Q.name);dp.message.register(quick_color,Q.color);dp.message.register(quick_size,Q.size);dp.message.register(quick_qty,Q.qty);dp.message.register(quick_cost,Q.cost);dp.message.register(quick_price,Q.price);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
+    dp.message.register(cat_save,C.name);dp.message.register(edit_product_search,E.search);dp.message.register(edit_product_value,E.value);dp.message.register(edit_category_save,E.category_name);dp.message.register(quick_name,Q.name);dp.message.register(quick_color,Q.color);dp.message.register(quick_size,Q.size);dp.message.register(quick_qty,Q.qty);dp.message.register(quick_cost,Q.cost);dp.message.register(quick_price,Q.price);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
     dp.message.register(move_code,M.code);dp.message.register(move_qty,M.qty);dp.message.register(move_note,M.note);dp.callback_query.register(callbacks)
     logging.info("TDH Estoque iniciado.");await dp.start_polling(bot)
 if __name__=="__main__":asyncio.run(main())
