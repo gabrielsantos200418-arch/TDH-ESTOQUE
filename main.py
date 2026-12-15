@@ -460,13 +460,18 @@ async def batch_save(q,state):
     data=await state.get_data();items=data.get("batch_items",[])
     if not items:
         await state.clear();await q.message.answer("Prévia não encontrada. Comece novamente.",reply_markup=menu());await q.answer();return
-    p=await db();saved=0;duplicates=0;new_rows=[]
+    data=await state.get_data()
+    p=await db();saved=0;duplicates=0;new_rows=[];created_categories=set()
     async with p.acquire() as c:
         async with c.transaction():
             for x in items:
+                category_name=(x.get("category") or data.get("batch_category_name") or "").strip()
                 cat_id=None
-                if x.get("category"):
-                    cat_id=await c.fetchval("SELECT id FROM categories WHERE lower(name)=lower($1)",x["category"])
+                if category_name:
+                    cat_id=await c.fetchval("SELECT id FROM categories WHERE lower(name)=lower($1)",category_name)
+                    if cat_id is None:
+                        cat_id=await c.fetchval("INSERT INTO categories(name) VALUES($1) RETURNING id",category_name)
+                        created_categories.add(category_name)
                 r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(product_name,size,color) DO NOTHING RETURNING *",cat_id,x["name"],x["size"],x["color"],x["qty"],Decimal(x["cost"]),Decimal(x["price"]))
                 if r:
                     if x["qty"]: await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,'ENTRADA',$2,'Cadastro em lote')",r["id"],x["qty"])
