@@ -31,7 +31,7 @@ def keyboard(items):
     for label,data in items: b.button(text=label,callback_data=data)
     b.adjust(1); return b.as_markup()
 def menu():
-    return keyboard([("➕ Cadastrar produto","product"),("⚡ Nova variação de produto","quick"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
+    return keyboard([("➕ Cadastrar produto","product"),("⚡ Nova variação de produto","quick"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("🗂️ Organizar produtos","orgbegin"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
 def money(x): return ("R$ "+f"{Decimal(x):,.2f}").replace(",","X").replace(".",",").replace("X",".")
 def parse_money(x): return Decimal(x.strip().replace("R$","").replace(".","").replace(",",".").strip())
 async def db():
@@ -414,10 +414,75 @@ async def show_stock(t):
     out=["📦 ESTOQUE TDH"]
     for r in rows[:40]: out.append(f"\n{r['product_name']} — {r['code']}\n{r['category'] or 'Sem categoria'} | {r['size']} | {r['color']}\nQtd: {r['quantity']} | Custo {money(r['cost'])} | Venda {money(r['price'])}")
     await t.answer("\n".join(out),reply_markup=keyboard([("⬅️ Menu","home")]))
+async def organize_begin(q,state):
+    await state.clear()
+    p=await db()
+    async with p.acquire() as c:
+        cats=await c.fetch("SELECT id,name FROM categories ORDER BY name")
+    if not cats:
+        await q.message.answer("Ainda não há categorias. Crie uma categoria primeiro.",reply_markup=menu())
+        await q.answer()
+        return
+    opts=[(r["name"],f"orgcat:{r['id']}") for r in cats]
+    opts.append(("⬅️ Menu","home"))
+    await q.message.answer("🗂️ ORGANIZAR PRODUTOS\n\nEscolha a categoria para a qual deseja mover produtos:",reply_markup=keyboard(opts))
+    await q.answer()
+
+async def organize_choose_category(q,state,category_id):
+    p=await db()
+    async with p.acquire() as c:
+        cat=await c.fetchrow("SELECT id,name FROM categories WHERE id=$1",category_id)
+        if not cat:
+            await q.message.answer("Categoria não encontrada. Abra a opção novamente.")
+            await q.answer()
+            return
+        rows=await c.fetch("""
+            SELECT lower(v.product_name) AS product_key, MIN(v.product_name) AS product_name,
+                   COUNT(*) AS variations,
+                   string_agg(DISTINCT COALESCE(cat.name,'Sem categoria'), ', ' ORDER BY COALESCE(cat.name,'Sem categoria')) AS current_categories
+            FROM variants v
+            LEFT JOIN categories cat ON cat.id=v.category_id
+            WHERE v.category_id IS DISTINCT FROM $1
+            GROUP BY lower(v.product_name)
+            ORDER BY MIN(v.product_name)
+        """,category_id)
+    if not rows:
+        await q.message.answer(f"Todos os produtos já estão na categoria {cat['name']}.",reply_markup=menu())
+        await q.answer()
+        return
+    options=[{"key":r["product_key"],"name":r["product_name"]} for r in rows]
+    await state.update_data(org_category_id=category_id,org_category_name=cat["name"],org_options=options)
+    buttons=[]
+    for i,r in enumerate(rows[:80]):
+        buttons.append((f"{r['product_name']} ({r['variations']} var.)",f"orgpick:{i}"))
+    buttons.append(("⬅️ Escolher outra categoria","orgbegin"))
+    buttons.append(("⬅️ Menu","home"))
+    await q.message.answer(f"Categoria selecionada: {cat['name']}\n\nEscolha o produto. Todas as cores e tamanhos desse produto serão movidos juntos. Os códigos, quantidades e preços serão preservados.",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def organize_move_product(q,state,index):
+    data=await state.get_data()
+    options=data.get("org_options",[])
+    try:
+        item=options[index]
+        category_id=int(data["org_category_id"])
+    except (IndexError,KeyError,TypeError,ValueError):
+        await q.message.answer("Essa seleção expirou. Inicie a organização novamente.")
+        await q.answer()
+        return
+    p=await db()
+    async with p.acquire() as c:
+        async with c.transaction():
+            result=await c.execute("UPDATE variants SET category_id=$1 WHERE lower(product_name)=$2 AND category_id IS DISTINCT FROM $1",category_id,item["key"])
+            count=int(result.split()[-1])
+    await state.clear()
+    await q.message.answer(f"✅ Produto organizado!\n\nProduto: {item['name']}\nCategoria: {data['org_category_name']}\nVariações atualizadas: {count}\n\nNenhum código, estoque, tamanho, cor ou preço foi alterado.",reply_markup=keyboard([("🗂️ Organizar outro produto","orgbegin"),("⬅️ Menu","home")]))
+    await q.answer()
+
 async def show_categories(t):
     p=await db()
     async with p.acquire() as c: rows=await c.fetch("SELECT name FROM categories ORDER BY name")
-    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("⬅️ Menu","home")]))
+    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("🗂️ Organizar produtos","orgbegin"),("⬅️ Menu","home")]))
 async def show_reports(t):
     p=await db()
     async with p.acquire() as c:
@@ -640,6 +705,13 @@ async def callbacks(q,state):
     elif d=="move":await move_begin(q,state)
     elif d.startswith("kind:"):
         await state.update_data(kind=d.split(":")[1]);await state.set_state(M.qty);await q.message.answer("Quantidade:");await q.answer()
+    elif d=="orgbegin":await organize_begin(q,state)
+    elif d.startswith("orgcat:"):
+        try: await organize_choose_category(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
+    elif d.startswith("orgpick:"):
+        try: await organize_move_product(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Produto inválido.",show_alert=True)
     elif d=="categories":await show_categories(q.message);await q.answer()
     elif d=="reports":await show_reports(q.message);await q.answer()
     elif d=="history":await show_history(q.message);await q.answer()
