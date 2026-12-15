@@ -345,9 +345,65 @@ def infer_category_name(product_name):
     return None
 
 
+
+def parse_photo_flexible(raw, default_category=None):
+    """Fallback tolerante para OCR: produto, cor em linha própria e tamanho/quantidade em outra."""
+    raw=raw.replace("\r","").replace("\u00a0"," ")
+    lines=[re.sub(r"^[•*▪>-]\s*","",x.strip()) for x in raw.splitlines() if x.strip()]
+    size=r"PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|3[6-9]|4[0-9]|5[0-2]"
+    size_re=re.compile(rf"(?<!\w)({size})(?!\w)",re.I)
+    money_re=re.compile(r"^(?:R\s*\$\s*)?\d+[,.]\d{1,2}$",re.I)
+    items=[]; product=None; category=default_category; color=None
+    def add_variant(col, spec):
+        nonlocal items
+        sm=list(size_re.finditer(spec))
+        nums=list(re.finditer(r"(?<!\w)\d+(?!\w)",spec))
+        qty=next((n for n in nums if not any(n.start()>=z.start() and n.end()<=z.end() for z in sm)),None)
+        if sm and qty and product and col:
+            items.append({"name":product,"category":category,"size":sm[-1].group().upper(),
+                          "color":col.strip(" :;=-"),"qty":int(qty.group()),"cost":None,"price":None})
+            return True
+        return False
+    for line in lines:
+        line=re.sub(r"\s+"," ",line).strip()
+        m=re.match(r"^(?:produto|nome)\s*[:=]\s*(.+)$",line,re.I)
+        if m: product=m.group(1).strip(); color=None; continue
+        m=re.match(r"^categoria\s*[:=]\s*(.+)$",line,re.I)
+        if m: category=m.group(1).strip(); continue
+        if money_re.fullmatch(line) or re.match(r"^(?:custo|venda|preço|preco)\b",line,re.I):
+            continue
+        # Cor e variação na mesma linha: "Preto: 1 GG", "Preto - GG 1".
+        m=re.match(rf"^(.+?)\s*[:\-–—]\s*(.+)$",line)
+        if m and add_variant(m.group(1),m.group(2)): continue
+        m=re.match(rf"^(.+?)\s+(?:→|➜|->|—>|>)\s*(.+)$",line)
+        if m and add_variant(m.group(1),m.group(2)): continue
+        if color and add_variant(color,line): continue
+        m=re.match(rf"^(.+?)\s+(\d+)\s+({size})$",line,re.I)
+        if m and add_variant(m.group(1),f"{m.group(2)} {m.group(3)}"): continue
+        m=re.match(rf"^(.+?)\s+({size})\s+(\d+)$",line,re.I)
+        if m and add_variant(m.group(1),f"{m.group(2)} {m.group(3)}"): continue
+        if re.fullmatch(rf"(?:\d+\s*=\s*{size}|{size}\s*=\s*\d+|\d+\s+{size}|{size}\s+\d+)",line,re.I) and color:
+            if add_variant(color,line): continue
+        # Linha só com tamanho/quantidade pode vir após a cor.
+        if re.fullmatch(rf"(?:\d+\s*=\s*{size}|{size}\s*=\s*\d+|\d+\s+{size}|{size}\s+\d+)",line,re.I):
+            continue
+        # Sem tamanho/quantidade: primeiro nomeia produto; depois identifica cor.
+        if not product:
+            product=line.strip(" :;=-")
+        elif not size_re.search(line):
+            color=line.strip(" :;=-")
+        else:
+            # Linha mal reconhecida não descarta as variações já extraídas.
+            continue
+    if items and len(items)<=100: return items
+    return None
+
+
 def parse_batch(raw, default_category=None):
     arrow_items=parse_arrow_batch(raw,default_category)
     if arrow_items is not None: return arrow_items
+    photo_items=parse_photo_flexible(raw,default_category)
+    if photo_items is not None: return photo_items
     raw=raw.replace("\r","").strip()
     loose_items=parse_loose_batch(raw,default_category)
     if loose_items is not None: return loose_items
