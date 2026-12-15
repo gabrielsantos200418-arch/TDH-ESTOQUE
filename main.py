@@ -479,7 +479,8 @@ async def batch_save(q,state):
                     saved+=1;new_rows.append(r)
                 else: duplicates+=1
     await state.clear()
-    cats_note=("\\nCategorias criadas: "+", ".join(sorted(created_categories))) if created_categories else ""\n    await q.message.answer(f"✅ Cadastro em lote concluído!\\nNovas variações: {saved}\\nJá existentes ignoradas: {duplicates}{cats_note}",reply_markup=menu())
+    cats_note=("\nCategorias criadas: "+", ".join(sorted(created_categories))) if created_categories else ""
+    await q.message.answer(f"✅ Cadastro em lote concluído!\\nNovas variações: {saved}\\nJá existentes ignoradas: {duplicates}{cats_note}",reply_markup=menu())
     for r in new_rows: await alert(q.bot,r)
     await q.answer()
 
