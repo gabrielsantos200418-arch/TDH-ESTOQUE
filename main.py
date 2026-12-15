@@ -337,7 +337,8 @@ def parse_batch(raw, default_category=None):
     return products
 
 async def send_batch_preview(m,state,raw):
-    try: items=parse_batch(raw)
+    data=await state.get_data()
+    try: items=parse_batch(raw,data.get('batch_category_name'))
     except ValueError as e:
         await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
         return
@@ -345,7 +346,7 @@ async def send_batch_preview(m,state,raw):
     await state.set_state(B.preview)
     lines=["🧠 PRÉVIA DO CADASTRO",f"Variações identificadas: {len(items)}",""]
     for x in items[:35]:
-        lines.append(f"• {x['name']} | {x['size']} | {x['color']} | Qtd {x['qty']} | Custo {money(x['cost'])} | Venda {money(x['price'])}")
+        lines.append(f"• {x['name']} | {x.get('category') or 'Sem categoria'} | {x['color']} | {x['size']} | Qtd {x['qty']} | Custo {money(x['cost'])} | Venda {money(x['price'])}")
     if len(items)>35: lines.append(f"... e mais {len(items)-35} variações.")
     lines.append("\nConfira tudo. Só será salvo depois da confirmação.")
     await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
@@ -1049,6 +1050,10 @@ async def callbacks(q,state):
         await q.message.answer("Cadastro rápido cancelado. Nada foi salvo.",reply_markup=menu())
         await q.answer()
     elif d=="batch":await batch_begin(q,state)
+    elif d.startswith("batchcat:"):
+        value=d.split(":",1)[1]
+        try: await batch_choose_category(q,state,0 if value=="auto" else int(value))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
     elif d=="photohelp":await photo_help(q,state)
     elif d=="batchsave":await batch_save(q,state)
     elif d=="batchcancel":await batch_cancel(q,state)
