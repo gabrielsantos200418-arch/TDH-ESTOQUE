@@ -411,11 +411,100 @@ async def start(m:Message):
     await m.answer("👋 Olá! Eu sou o TDH Estoque.\nControle produtos, variações, entradas, saídas e alertas por aqui.",reply_markup=menu())
 async def show_stock(t):
     p=await db()
-    async with p.acquire() as c: rows=await c.fetch("SELECT v.*,c.name category FROM variants v LEFT JOIN categories c ON c.id=v.category_id ORDER BY product_name,size,color")
-    if not rows: await t.answer("Estoque vazio. Cadastre seu primeiro produto.",reply_markup=menu()); return
-    out=["📦 ESTOQUE TDH"]
-    for r in rows[:40]: out.append(f"\n{r['product_name']} — {r['code']}\n{r['category'] or 'Sem categoria'} | {r['size']} | {r['color']}\nQtd: {r['quantity']} | Custo {money(r['cost'])} | Venda {money(r['price'])}")
-    await t.answer("\n".join(out),reply_markup=keyboard([("⬅️ Menu","home")]))
+    async with p.acquire() as c:
+        cats=await c.fetch("""
+            SELECT c.id,c.name,COUNT(DISTINCT v.product_name) AS products,
+                   COUNT(v.id) AS variations,SUM(v.quantity) AS units
+            FROM categories c LEFT JOIN variants v ON v.category_id=c.id
+            GROUP BY c.id,c.name ORDER BY c.name
+        """)
+        uncategorized=await c.fetchrow("""
+            SELECT COUNT(DISTINCT product_name) AS products,COUNT(*) AS variations,
+                   COALESCE(SUM(quantity),0) AS units
+            FROM variants WHERE category_id IS NULL
+        """)
+        total=await c.fetchval("SELECT COUNT(*) FROM variants")
+    if not total:
+        await t.answer("📦 Estoque vazio. Cadastre seu primeiro produto.",reply_markup=menu())
+        return
+    buttons=[(f"📁 {r['name']} ({r['products']} produtos)",f"stockcat:{r['id']}") for r in cats if r["variations"]]
+    if uncategorized["variations"]:
+        buttons.append((f"📁 Sem categoria ({uncategorized['products']} produtos)","stockcat:0"))
+    buttons.append(("⬅️ Menu","home"))
+    await t.answer("📦 CONSULTAR ESTOQUE\n\nEscolha uma categoria para visualizar os produtos.\n\n"+f"Total: {total} variações cadastradas.",reply_markup=keyboard(buttons))
+
+async def stock_category(q,state,category_id):
+    p=await db()
+    async with p.acquire() as c:
+        if category_id:
+            cat=await c.fetchrow("SELECT id,name FROM categories WHERE id=$1",category_id)
+            if not cat:
+                await q.answer("Categoria não encontrada.",show_alert=True)
+                return
+            rows=await c.fetch("""
+                SELECT product_name,COUNT(*) AS variations,SUM(quantity) AS units
+                FROM variants WHERE category_id=$1
+                GROUP BY product_name ORDER BY product_name
+            """,category_id)
+            title=cat["name"]
+        else:
+            title="Sem categoria"
+            rows=await c.fetch("""
+                SELECT product_name,COUNT(*) AS variations,SUM(quantity) AS units
+                FROM variants WHERE category_id IS NULL
+                GROUP BY product_name ORDER BY product_name
+            """)
+    if not rows:
+        await q.message.answer(f"Não há produtos em {title}.",reply_markup=keyboard([("⬅️ Categorias","stock"),("⬅️ Menu","home")]))
+        await q.answer()
+        return
+    options=[{"name":r["product_name"],"category_id":category_id} for r in rows]
+    await state.update_data(stock_options=options,stock_category_name=title)
+    buttons=[(f"👕 {r['product_name']} · {r['variations']} var. · {r['units']} un.",f"stockprod:{i}") for i,r in enumerate(rows[:80])]
+    buttons.extend([("⬅️ Categorias","stock"),("⬅️ Menu","home")])
+    await q.message.answer(f"📁 {title.upper()}\n\nEscolha um produto para ver as cores e os tamanhos agrupados:",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def stock_product(q,state,index):
+    data=await state.get_data()
+    options=data.get("stock_options",[])
+    if index<0 or index>=len(options):
+        await q.answer("Produto não encontrado. Abra a categoria novamente.",show_alert=True)
+        return
+    item=options[index]
+    p=await db()
+    async with p.acquire() as c:
+        if item["category_id"]:
+            rows=await c.fetch("""
+                SELECT * FROM variants WHERE category_id=$1 AND product_name=$2
+                ORDER BY lower(color),
+                CASE upper(size) WHEN 'PP' THEN 1 WHEN 'P' THEN 2 WHEN 'M' THEN 3
+                WHEN 'G' THEN 4 WHEN 'GG' THEN 5 WHEN 'XG' THEN 6
+                WHEN 'XGG' THEN 7 WHEN 'XXG' THEN 8 WHEN 'U' THEN 9
+                WHEN 'ÚNICO' THEN 9 ELSE 10 END, size
+            """,item["category_id"],item["name"])
+        else:
+            rows=await c.fetch("""
+                SELECT * FROM variants WHERE category_id IS NULL AND product_name=$1
+                ORDER BY lower(color),
+                CASE upper(size) WHEN 'PP' THEN 1 WHEN 'P' THEN 2 WHEN 'M' THEN 3
+                WHEN 'G' THEN 4 WHEN 'GG' THEN 5 WHEN 'XG' THEN 6
+                WHEN 'XGG' THEN 7 WHEN 'XXG' THEN 8 WHEN 'U' THEN 9
+                WHEN 'ÚNICO' THEN 9 ELSE 10 END, size
+            """,item["name"])
+    if not rows:
+        await q.message.answer("Não encontrei as variações desse produto.")
+        await q.answer()
+        return
+    out=[f"👕 {item['name'].upper()}",f"Categoria: {data.get('stock_category_name','')}",f"Variações: {len(rows)} | Unidades: {sum(r['quantity'] for r in rows)}",""]
+    current_color=None
+    for r in rows:
+        if r["color"].casefold()!=current_color:
+            current_color=r["color"].casefold()
+            out.append(f"\n🎨 {r['color']}")
+        out.append(f"  {r['size']}: {r['quantity']} un.  |  {r['code']}  |  Custo {money(r['cost'])}  |  Venda {money(r['price'])}")
+    await q.message.answer("\n".join(out),reply_markup=keyboard([("⬅️ Produtos da categoria",f"stockcat:{item['category_id'] or 0}"),("⬅️ Categorias","stock"),("⬅️ Menu","home")]))
+    await q.answer()
 async def organize_begin(q,state):
     await state.clear()
     p=await db()
@@ -879,7 +968,13 @@ async def callbacks(q,state):
     elif d.startswith("cat:"):
         await state.update_data(category_id=int(d.split(":")[1]) or None);await state.set_state(P.name);await q.message.answer("Nome do produto:");await q.answer()
     elif d=="catadd":await cat_begin(q,state)
-    elif d=="stock":await show_stock(q.message);await q.answer()
+    elif d=="stock":await state.clear();await show_stock(q.message);await q.answer()
+    elif d.startswith("stockcat:"):
+        try: await stock_category(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
+    elif d.startswith("stockprod:"):
+        try: await stock_product(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Produto inválido.",show_alert=True)
     elif d=="move":await move_begin(q,state)
     elif d.startswith("kind:"):
         await state.update_data(kind=d.split(":")[1]);await state.set_state(M.qty);await q.message.answer("Quantidade:");await q.answer()
