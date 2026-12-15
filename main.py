@@ -64,20 +64,20 @@ def split_values(s):
 
 def parse_rows_batch(raw):
     """Aceita uma variação por linha: Produto - Cor - Tamanho - Qtd - Custo - Venda."""
-    lines=[re.sub(r"^[•*\\-\\s]+","",x).strip() for x in raw.replace("\\r","").splitlines()]
+    lines=[re.sub(r"^[•*\\-\\s]+","",x).strip() for x in raw.replace("\r","").splitlines()]
     lines=[x for x in lines if x]
     if not lines:
         return None
 
     # Também aceita um título isolado seguido por: Cor - Tamanho - Qtd - Custo - Venda.
     default_name=None
-    if len(lines)>1 and len(re.split(r"\\s+[-–—|]\\s+",lines[0]))==1:
+    if len(lines)>1 and len(re.split(r"\s+[-–—|]\s+",lines[0]))==1:
         default_name=lines[0]
         lines=lines[1:]
 
     products=[]
     for line in lines:
-        parts=[x.strip() for x in re.split(r"\\s+[-–—|]\\s+",line)]
+        parts=[x.strip() for x in re.split(r"\s+[-–—|]\s+",line)]
         if len(parts)==6:
             name,color,size,qty,cost,price=parts
         elif len(parts)==5 and default_name:
