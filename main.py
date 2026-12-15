@@ -250,7 +250,7 @@ def parse_loose_batch(raw, default_category=None):
                 continue
             descriptive.append(line.strip(" :;,-"))
         if "name" not in fields and descriptive: fields["name"]=descriptive.pop(0)
-        if "category" not in fields and len(descriptive)>=2 and not default_category: fields["category"]=descriptive.pop(0)
+        if "category" not in fields and len(descriptive)>=3: fields["category"]=descriptive.pop(0)
         if "color" not in fields and descriptive: fields["color"]=" ".join(descriptive)
         if "category" not in fields: fields["category"]=default_category
         if "cost" not in fields and prices: fields["cost"]=prices.pop(0)
