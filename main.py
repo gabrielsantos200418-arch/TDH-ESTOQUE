@@ -585,7 +585,14 @@ async def edit_product_save(q,state):
     p=await db()
     try:
         async with p.acquire() as c:
-            r=await c.fetchrow(f"UPDATE variants SET {column}=$1 WHERE id=$2 RETURNING *",Decimal(value) if field in ("cost","price") else value,item["id"])
+            async with c.transaction():
+                if field=="name":
+                    rows=await c.fetch("UPDATE variants SET product_name=$1 WHERE product_name=$2 RETURNING *",value,item["name"])
+                    r=rows[0] if rows else None
+                    changed=len(rows)
+                else:
+                    r=await c.fetchrow(f"UPDATE variants SET {column}=$1 WHERE id=$2 RETURNING *",Decimal(value) if field in ("cost","price") else value,item["id"])
+                    changed=1 if r else 0
     except asyncpg.UniqueViolationError:
         await q.message.answer("⚠️ Essa alteração criaria uma combinação duplicada de produto, cor e tamanho. Nenhum dado foi alterado. Escolha outro valor.")
         await q.answer()
