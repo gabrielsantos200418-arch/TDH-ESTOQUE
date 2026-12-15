@@ -22,7 +22,7 @@ LIMIT=int(os.getenv("LOW_STOCK_LIMIT","2")); pool=None
 class P(StatesGroup):
     name=State(); size=State(); color=State(); qty=State(); cost=State(); price=State()
 class C(StatesGroup): name=State()
-class B(StatesGroup): category=State(); text=State(); category_decision=State(); preview=State()
+class B(StatesGroup): category=State(); text=State(); category_decision=State(); price_cost=State(); price_sale=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
 class Q(StatesGroup): name=State(); color=State(); size=State(); qty=State(); cost=State(); price=State(); preview=State()
 class E(StatesGroup):
@@ -470,12 +470,7 @@ async def resolve_batch_prices(items, data):
             missing=[]
             if item.get("cost") is None: missing.append("custo")
             if item.get("price") is None: missing.append("venda")
-            if missing:
-                raise ValueError(
-                    f"Não encontrei um preço único para {product_name} "
-                    f"(categoria: {category_name or 'não informada'}). "
-                    f"Informe o preço de {' e '.join(missing)} na lista ou cadastre primeiro uma variação com esses valores."
-                )
+            # Preços ausentes permanecem pendentes; o fluxo conversará com o usuário.
     return items
 
 async def show_batch_preview(m,state,items):
@@ -488,15 +483,85 @@ async def show_batch_preview(m,state,items):
     lines.append("\nConfira tudo. Só será salvo depois da confirmação.")
     await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
 
-async def finalize_batch_preview(m,state,items,data):
-    try:
-        items=await resolve_batch_prices(items,data)
-    except ValueError as e:
-        await state.update_data(batch_items=items)
-        await state.set_state(B.text)
-        await m.answer("⚠️ "+str(e)+"\n\nEnvie novamente a lista com os preços necessários ou cadastre primeiro uma variação com esses valores.")
+async def ask_next_batch_price(m,state):
+    data=await state.get_data()
+    items=data.get("batch_items",[])
+    pending=[]
+    seen=set()
+    for item in items:
+        key=norm(item["name"])
+        if key in seen: continue
+        seen.add(key)
+        missing=[]
+        if any(x.get("cost") is None for x in items if norm(x["name"])==key): missing.append("custo")
+        if any(x.get("price") is None for x in items if norm(x["name"])==key): missing.append("venda")
+        if missing: pending.append({"name":item["name"],"missing":missing})
+    if not pending:
+        await show_batch_preview(m,state,items)
         return
-    await show_batch_preview(m,state,items)
+    current=pending[0]
+    await state.update_data(batch_price_queue=pending,batch_price_index=0)
+    if "cost" in current["missing"]:
+        await state.set_state(B.price_cost)
+        await m.answer(
+            f"💰 Não encontrei um preço de custo cadastrado para *{current['name']}*.\n"
+            "Informe o custo unitário (ex.: 55 ou 55,00). Esse valor será aplicado às variações deste produto.",
+            parse_mode="Markdown"
+        )
+    else:
+        await state.set_state(B.price_sale)
+        await m.answer(
+            f"💰 O custo de *{current['name']}* já foi identificado, mas falta o preço de venda.\n"
+            "Informe o preço de venda unitário (ex.: 89,90).",
+            parse_mode="Markdown"
+        )
+
+async def finalize_batch_preview(m,state,items,data):
+    items=await resolve_batch_prices(items,data)
+    await state.update_data(batch_items=items)
+    await ask_next_batch_price(m,state)
+
+async def batch_price_cost(m,state):
+    try:
+        value=parse_money(m.text.strip())
+        if value<0: raise ValueError()
+    except Exception:
+        await m.answer("Preço inválido. Informe o custo em reais, por exemplo: 55 ou 55,00.")
+        return
+    data=await state.get_data()
+    queue=data.get("batch_price_queue",[])
+    idx=int(data.get("batch_price_index",0))
+    if idx>=len(queue): await m.answer("Etapa de preços não encontrada. Recomece o cadastro.");return
+    name=queue[idx]["name"]
+    items=data.get("batch_items",[])
+    for item in items:
+        if norm(item["name"])==norm(name): item["cost"]=str(value)
+    queue[idx]["missing"]=[x for x in queue[idx]["missing"] if x!="custo"]
+    await state.update_data(batch_items=items,batch_price_queue=queue)
+    if "venda" in queue[idx]["missing"]:
+        await state.set_state(B.price_sale)
+        await m.answer(f"Agora informe o preço de venda de *{name}* (ex.: 89,90).",parse_mode="Markdown")
+    else:
+        await state.update_data(batch_price_index=idx+1)
+        await ask_next_batch_price(m,state)
+
+async def batch_price_sale(m,state):
+    try:
+        value=parse_money(m.text.strip())
+        if value<0: raise ValueError()
+    except Exception:
+        await m.answer("Preço inválido. Informe o preço de venda em reais, por exemplo: 89,90.")
+        return
+    data=await state.get_data()
+    queue=data.get("batch_price_queue",[])
+    idx=int(data.get("batch_price_index",0))
+    if idx>=len(queue): await m.answer("Etapa de preços não encontrada. Recomece o cadastro.");return
+    name=queue[idx]["name"]
+    items=data.get("batch_items",[])
+    for item in items:
+        if norm(item["name"])==norm(name): item["price"]=str(value)
+    await state.update_data(batch_items=items,batch_price_index=idx+1)
+    await ask_next_batch_price(m,state)
 
 async def send_batch_preview(m,state,raw):
     data=await state.get_data()
@@ -1301,7 +1366,7 @@ async def main():
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
-    dp.message.register(cat_save,C.name);dp.message.register(edit_product_search,E.search);dp.message.register(edit_product_value,E.value);dp.message.register(edit_category_save,E.category_name);dp.message.register(quick_name,Q.name);dp.message.register(quick_color,Q.color);dp.message.register(quick_size,Q.size);dp.message.register(quick_qty,Q.qty);dp.message.register(quick_cost,Q.cost);dp.message.register(quick_price,Q.price);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
+    dp.message.register(batch_price_cost,B.price_cost);dp.message.register(batch_price_sale,B.price_sale);dp.message.register(cat_save,C.name);dp.message.register(edit_product_search,E.search);dp.message.register(edit_product_value,E.value);dp.message.register(edit_category_save,E.category_name);dp.message.register(quick_name,Q.name);dp.message.register(quick_color,Q.color);dp.message.register(quick_size,Q.size);dp.message.register(quick_qty,Q.qty);dp.message.register(quick_cost,Q.cost);dp.message.register(quick_price,Q.price);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
     dp.message.register(move_code,M.code);dp.message.register(move_qty,M.qty);dp.message.register(move_note,M.note);dp.callback_query.register(callbacks)
     logging.info("TDH Estoque iniciado.");await dp.start_polling(bot)
 if __name__=="__main__":asyncio.run(main())
