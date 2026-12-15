@@ -542,39 +542,60 @@ async def show_batch_preview(m,state,items):
 async def ask_next_batch_price(m,state):
     data=await state.get_data()
     items=data.get("batch_items",[])
-    pending=[]
-    seen=set()
-    for item in items:
-        key=norm(item["name"])
-        if key in seen: continue
-        seen.add(key)
-        missing=[]
-        if any(x.get("cost") is None for x in items if norm(x["name"])==key): missing.append("custo")
-        if any(x.get("price") is None for x in items if norm(x["name"])==key): missing.append("venda")
-        if missing: pending.append({"name":item["name"],"missing":missing})
-    if not pending:
+    # A fila é criada uma única vez e preservada entre as respostas.
+    # Recriá-la a cada mensagem fazia o bot voltar sempre ao primeiro produto.
+    queue=data.get("batch_price_queue")
+    if queue is None:
+        queue=[]
+        seen=set()
+        for item in items:
+            key=norm(item["name"])
+            if key in seen: continue
+            seen.add(key)
+            missing=[]
+            group=[x for x in items if norm(x["name"])==key]
+            if any(x.get("cost") is None for x in group): missing.append("custo")
+            if any(x.get("price") is None for x in group): missing.append("venda")
+            if missing: queue.append({"name":item["name"],"missing":missing})
+        await state.update_data(batch_price_queue=queue,batch_price_index=0)
+        data=await state.get_data()
+    idx=int(data.get("batch_price_index",0))
+    queue=data.get("batch_price_queue",[])
+    while idx < len(queue) and not queue[idx].get("missing"):
+        idx += 1
+    if idx >= len(queue):
+        await state.update_data(batch_price_index=idx)
         await show_batch_preview(m,state,items)
         return
-    current=pending[0]
-    await state.update_data(batch_price_queue=pending,batch_price_index=0)
-    if "cost" in current["missing"]:
+    await state.update_data(batch_price_index=idx)
+    current=queue[idx]
+    name=current["name"]
+    group=[x for x in items if norm(x["name"])==norm(name)]
+    if "custo" in current["missing"]:
         await state.set_state(B.price_cost)
         await m.answer(
-            f"💰 Não encontrei um preço de custo cadastrado para *{current['name']}*.\n"
+            f"💰 Não encontrei um preço de custo confirmado para *{name}*.\\n"
             "Informe o custo unitário (ex.: 55 ou 55,00). Esse valor será aplicado às variações deste produto.",
             parse_mode="Markdown"
         )
     else:
+        sources={x.get("cost_source") for x in group if x.get("cost") is not None and x.get("cost_source")}
+        if sources:
+            source_label="cadastro do produto" if "produto" in sources else "cadastro da categoria"
+            intro=f"O custo foi recuperado do {source_label}"
+        else:
+            intro="O custo consta nos dados reconhecidos"
         await state.set_state(B.price_sale)
         await m.answer(
-            f"💰 O custo de *{current['name']}* já foi identificado, mas falta o preço de venda.\n"
+            f"💰 {intro} para *{name}*, mas falta o preço de venda.\\n"
             "Informe o preço de venda unitário (ex.: 89,90).",
             parse_mode="Markdown"
         )
 
 async def finalize_batch_preview(m,state,items,data):
     items=await resolve_batch_prices(items,data)
-    await state.update_data(batch_items=items)
+    # Inicia uma fila limpa para esta operação de cadastro.
+    await state.update_data(batch_items=items,batch_price_queue=None,batch_price_index=0)
     await ask_next_batch_price(m,state)
 
 async def batch_price_cost(m,state):
@@ -616,7 +637,8 @@ async def batch_price_sale(m,state):
     items=data.get("batch_items",[])
     for item in items:
         if norm(item["name"])==norm(name): item["price"]=str(value)
-    await state.update_data(batch_items=items,batch_price_index=idx+1)
+    queue[idx]["missing"]=[x for x in queue[idx]["missing"] if x!="venda"]
+    await state.update_data(batch_items=items,batch_price_queue=queue,batch_price_index=idx+1)
     await ask_next_batch_price(m,state)
 
 async def send_batch_preview(m,state,raw):
