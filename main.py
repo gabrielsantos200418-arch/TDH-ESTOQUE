@@ -22,7 +22,7 @@ LIMIT=int(os.getenv("LOW_STOCK_LIMIT","2")); pool=None
 class P(StatesGroup):
     name=State(); size=State(); color=State(); qty=State(); cost=State(); price=State()
 class C(StatesGroup): name=State()
-class B(StatesGroup): text=State(); preview=State()
+class B(StatesGroup): category=State(); text=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
 class Q(StatesGroup): name=State(); color=State(); size=State(); qty=State(); cost=State(); price=State(); preview=State()
 class E(StatesGroup):
@@ -212,8 +212,71 @@ def parse_flexible_rows(raw):
     return None
 
 
-def parse_batch(raw):
+
+def parse_loose_batch(raw, default_category=None):
+    """Interpreta listas simples em blocos, inclusive quantidade=tamanho."""
+    blocks=[b.strip() for b in re.split(r"\n\s*\n+",raw.replace("\r","")) if b.strip()]
+    if not blocks: return None
+    output=[]
+    size_pattern=r"PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|3[6-9]|4[0-9]|5[0-2]"
+    money_pattern=re.compile(r"(?<!\w)(?:R\s*\$\s*)?\d+(?:[.,]\d{1,2})(?!\w)",re.I)
+    for block in blocks:
+        lines=[re.sub(r"^[•*>-]\s*","",x.replace("\u00a0"," ").strip()) for x in block.splitlines() if x.strip()]
+        fields={}; descriptive=[]; prices=[]; quantities=[]
+        for line in lines:
+            m=re.match(r"^(categoria|produto|nome|cor|cores|tamanho|tamanhos|qtd|quantidade|custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\s*[:=]\s*(.+)$",line,re.I)
+            if m:
+                key=norm(m.group(1)); val=m.group(2).strip()
+                if key in ("produto","nome"): fields["name"]=val
+                elif key=="categoria": fields["category"]=val
+                elif key in ("cor","cores"): fields["color"]=val
+                elif "custo" in key: fields["cost"]=val
+                elif key in ("venda","preco de venda"): fields["price"]=val
+                continue
+            pairs=re.findall(rf"(?<!\w)(\d+)\s*=\s*({size_pattern})(?!\w)|(?<!\w)({size_pattern})\s*=\s*(\d+)(?!\w)",line,re.I)
+            if pairs:
+                for a,b,c,d in pairs:
+                    if a: quantities.append((b.upper(),int(a)))
+                    else: quantities.append((c.upper(),int(d)))
+                continue
+            found=money_pattern.findall(line)
+            if found:
+                if len(found)>=2: prices.extend(found[-2:])
+                elif re.search(r"\b(custo|venda|preço|preco)\b",line,re.I):
+                    label=norm(line.split(":",1)[0].split("=",1)[0])
+                    if "custo" in label: fields["cost"]=found[0]
+                    else: fields["price"]=found[0]
+                else: prices.append(found[0])
+                continue
+            descriptive.append(line.strip(" :;,-"))
+        if "name" not in fields and descriptive: fields["name"]=descriptive.pop(0)
+        if "category" not in fields and len(descriptive)>=2: fields["category"]=descriptive.pop(0)
+        if "color" not in fields and descriptive: fields["color"]=" ".join(descriptive)
+        if "category" not in fields: fields["category"]=default_category
+        if "cost" not in fields and prices: fields["cost"]=prices.pop(0)
+        if "price" not in fields and prices: fields["price"]=prices.pop(0)
+        if not fields.get("name") or not fields.get("color") or not fields.get("cost") or not fields.get("price"): return None
+        if not quantities:
+            for line in lines:
+                for z,q in re.findall(rf"(?<!\w)({size_pattern})\s*[:=]\s*(\d+)(?!\w)",line,re.I):
+                    quantities.append((z.upper(),int(q)))
+        if not quantities: return None
+        try:
+            cost=parse_money(str(fields["cost"])); price=parse_money(str(fields["price"]))
+            if cost<0 or price<0: raise ValueError()
+        except Exception: raise ValueError(f"Preço inválido no produto {fields['name']}.")
+        for size,qty in quantities:
+            if qty<0: raise ValueError("A quantidade não pode ser negativa.")
+            output.append({"name":fields["name"].strip(),"category":(fields.get("category") or None),"size":size.upper(),"color":fields["color"].strip(),"qty":qty,"cost":str(cost),"price":str(price)})
+    if output:
+        if len(output)>100: raise ValueError("O limite é de 100 variações por cadastro.")
+        return output
+    return None
+
+def parse_batch(raw, default_category=None):
     raw=raw.replace("\r","").strip()
+    loose_items=parse_loose_batch(raw,default_category)
+    if loose_items is not None: return loose_items
     row_items=parse_rows_batch(raw)
     if row_items is not None:
         return row_items
