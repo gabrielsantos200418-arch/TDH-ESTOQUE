@@ -250,7 +250,7 @@ def parse_loose_batch(raw, default_category=None):
                 continue
             descriptive.append(line.strip(" :;,-"))
         if "name" not in fields and descriptive: fields["name"]=descriptive.pop(0)
-        if "category" not in fields and len(descriptive)>=2: fields["category"]=descriptive.pop(0)
+        if "category" not in fields and len(descriptive)>=2 and not default_category: fields["category"]=descriptive.pop(0)
         if "color" not in fields and descriptive: fields["color"]=" ".join(descriptive)
         if "category" not in fields: fields["category"]=default_category
         if "cost" not in fields and prices: fields["cost"]=prices.pop(0)
@@ -479,7 +479,7 @@ async def batch_save(q,state):
                     saved+=1;new_rows.append(r)
                 else: duplicates+=1
     await state.clear()
-    await q.message.answer(f"✅ Cadastro em lote concluído!\nNovas variações: {saved}\nJá existentes ignoradas: {duplicates}",reply_markup=menu())
+    cats_note=("\\nCategorias criadas: "+", ".join(sorted(created_categories))) if created_categories else ""\n    await q.message.answer(f"✅ Cadastro em lote concluído!\\nNovas variações: {saved}\\nJá existentes ignoradas: {duplicates}{cats_note}",reply_markup=menu())
     for r in new_rows: await alert(q.bot,r)
     await q.answer()
 
