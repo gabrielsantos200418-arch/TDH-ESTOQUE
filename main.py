@@ -64,7 +64,7 @@ def split_values(s):
 
 def parse_rows_batch(raw):
     """Aceita uma variação por linha: Produto - Cor - Tamanho - Qtd - Custo - Venda."""
-    lines=[re.sub(r"^[•*\\-\\s]+","",x).strip() for x in raw.replace("\r","").splitlines()]
+    lines=[re.sub(r"^[•*\-\s]+","",x).strip() for x in raw.replace("\r","").splitlines()]
     lines=[x for x in lines if x]
     if not lines:
         return None
@@ -111,7 +111,7 @@ def parse_rows_batch(raw):
     return None
 
 def parse_batch(raw):
-    raw=raw.replace("\\r","").strip()
+    raw=raw.replace("\r","").strip()
     row_items=parse_rows_batch(raw)
     if row_items is not None:
         return row_items
