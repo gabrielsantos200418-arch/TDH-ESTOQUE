@@ -22,7 +22,7 @@ LIMIT=int(os.getenv("LOW_STOCK_LIMIT","2")); pool=None
 class P(StatesGroup):
     name=State(); size=State(); color=State(); qty=State(); cost=State(); price=State()
 class C(StatesGroup): name=State()
-class B(StatesGroup): category=State(); text=State(); preview=State()
+class B(StatesGroup): category=State(); text=State(); category_decision=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
 class Q(StatesGroup): name=State(); color=State(); size=State(); qty=State(); cost=State(); price=State(); preview=State()
 class E(StatesGroup):
@@ -478,14 +478,7 @@ async def resolve_batch_prices(items, data):
                 )
     return items
 
-async def send_batch_preview(m,state,raw):
-    data=await state.get_data()
-    try:
-        items=parse_batch(raw,data.get('batch_category_name'))
-        items=await resolve_batch_prices(items,data)
-    except ValueError as e:
-        await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
-        return
+async def show_batch_preview(m,state,items):
     await state.update_data(batch_items=items)
     await state.set_state(B.preview)
     lines=["🧠 PRÉVIA DO CADASTRO",f"Variações identificadas: {len(items)}",""]
@@ -494,6 +487,46 @@ async def send_batch_preview(m,state,raw):
     if len(items)>35: lines.append(f"... e mais {len(items)-35} variações.")
     lines.append("\nConfira tudo. Só será salvo depois da confirmação.")
     await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
+
+async def send_batch_preview(m,state,raw):
+    data=await state.get_data()
+    try:
+        items=parse_batch(raw,data.get('batch_category_name'))
+        p=await db()
+        async with p.acquire() as c:
+            cats=await c.fetch("SELECT id,name FROM categories ORDER BY name")
+        existing={norm(r["name"]):r["name"] for r in cats}
+        missing=set()
+        for item in items:
+            explicit=(item.get("category") or "").strip()
+            selected=(data.get("batch_category_name") or "").strip()
+            if explicit:
+                candidate=explicit
+            elif selected:
+                candidate=selected
+            else:
+                inferred=infer_category_name(item["name"])
+                candidate=existing.get(norm(inferred),item["name"].strip()) if inferred else item["name"].strip()
+            if norm(candidate) in existing:
+                item["category"]=existing[norm(candidate)]
+            else:
+                item["category"]=candidate
+                missing.add(candidate)
+        items=await resolve_batch_prices(items,data)
+    except ValueError as e:
+        await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
+        return
+    await state.update_data(batch_items=items,batch_missing_categories=sorted(missing),batch_create_categories=False)
+    if missing:
+        names="\n".join("• "+name for name in sorted(missing))
+        await state.set_state(B.category_decision)
+        await m.answer(
+            "🏷️ Não encontrei estas categorias no seu cadastro:\n\n"+names+
+            "\n\nDeseja criar essas categorias agora e cadastrar cada produto dentro da categoria correspondente?",
+            reply_markup=keyboard([("✅ Criar categorias e continuar","batchcats:create"),("➡️ Cadastrar sem categoria","batchcats:skip"),("❌ Cancelar","batchcancel")])
+        )
+        return
+    await show_batch_preview(m,state,items)
 
 async def batch_begin(q,state):
     await state.clear()
@@ -1200,6 +1233,18 @@ async def callbacks(q,state):
         try: await batch_choose_category(q,state,0 if value=="auto" else int(value))
         except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
     elif d=="photohelp":await photo_help(q,state)
+    elif d=="batchcats:create":
+        data=await state.get_data()
+        await state.update_data(batch_create_categories=True)
+        await show_batch_preview(q.message,state,data.get("batch_items",[]))
+        await q.answer("Categorias serão criadas ao confirmar o cadastro.")
+    elif d=="batchcats:skip":
+        data=await state.get_data()
+        items=data.get("batch_items",[])
+        for item in items: item["category"]=None
+        await state.update_data(batch_items=items,batch_create_categories=False)
+        await show_batch_preview(q.message,state,items)
+        await q.answer("Continuando sem criar categorias.")
     elif d=="batchsave":await batch_save(q,state)
     elif d=="batchcancel":await batch_cancel(q,state)
     elif d.startswith("cat:"):
