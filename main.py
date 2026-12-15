@@ -24,13 +24,14 @@ class P(StatesGroup):
 class C(StatesGroup): name=State()
 class B(StatesGroup): text=State(); preview=State()
 class M(StatesGroup): code=State(); qty=State(); note=State()
+class Q(StatesGroup): name=State(); color=State(); size=State(); qty=State(); cost=State(); price=State(); preview=State()
 
 def keyboard(items):
     b=InlineKeyboardBuilder()
     for label,data in items: b.button(text=label,callback_data=data)
     b.adjust(1); return b.as_markup()
 def menu():
-    return keyboard([("➕ Cadastrar produto","product"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
+    return keyboard([("➕ Cadastrar produto","product"),("⚡ Nova variação de produto","quick"),("🧠 Cadastro em lote (texto)","batch"),("📷 Cadastro por foto","photohelp"),("📦 Consultar estoque","stock"),("🔄 Entrada / saída","move"),("🏷️ Categorias","categories"),("📊 Relatórios","reports"),("🧾 Histórico","history")])
 def money(x): return ("R$ "+f"{Decimal(x):,.2f}").replace(",","X").replace(".",",").replace("X",".")
 def parse_money(x): return Decimal(x.strip().replace("R$","").replace(".","").replace(",",".").strip())
 async def db():
@@ -372,6 +373,104 @@ async def p_price(m,state):
     except asyncpg.UniqueViolationError:
         await state.clear();await m.answer("Essa combinação já existe. Use Entrada para atualizar o estoque.",reply_markup=menu());return
     await state.clear();await m.answer(f"Produto cadastrado!\n{r['product_name']} | {r['size']} | {r['color']}\nCódigo: {r['code']}\nQtd: {r['quantity']} | Custo: {money(r['cost'])} | Venda: {money(r['price'])}",reply_markup=menu());await alert(m.bot,r)
+async def quick_begin(q,state):
+    await state.clear()
+    await state.set_state(Q.name)
+    await q.message.answer("Digite o nome do produto já cadastrado ou o nome da categoria. Vou localizar o custo e a venda automaticamente.")
+    await q.answer()
+
+async def quick_name(m,state):
+    term=m.text.strip()
+    p=await db()
+    async with p.acquire() as c:
+        rows=await c.fetch("SELECT v.product_name,v.category_id,cat.name AS category,MIN(v.cost) AS min_cost,MAX(v.cost) AS max_cost,MIN(v.price) AS min_price,MAX(v.price) AS max_price FROM variants v LEFT JOIN categories cat ON cat.id=v.category_id WHERE lower(v.product_name)=lower($1) OR lower(cat.name)=lower($1) GROUP BY v.product_name,v.category_id,cat.name ORDER BY v.product_name",term)
+    if not rows:
+        await m.answer("Não encontrei esse produto nem uma categoria com produtos cadastrados. Confira o nome ou use o cadastro completo para um produto novo.")
+        return
+    opts=[{"product_name":r["product_name"],"category_id":r["category_id"],"category":r["category"],"min_cost":str(r["min_cost"]),"max_cost":str(r["max_cost"]),"min_price":str(r["min_price"]),"max_price":str(r["max_price"])} for r in rows]
+    await state.update_data(quick_options=opts)
+    if len(opts)>1:
+        await m.answer("Encontrei mais de um produto. Escolha qual deseja cadastrar:",reply_markup=keyboard([(x["product_name"],f"qpick:{i}") for i,x in enumerate(opts)]+[("Cancelar","qcancel")]))
+        return
+    await quick_select(m,state,opts[0])
+
+async def quick_select(m,state,item):
+    await state.update_data(quick_product=item["product_name"],quick_category_id=item["category_id"],quick_cost=item["min_cost"],quick_price=item["min_price"])
+    await state.set_state(Q.color)
+    note=f"Custo salvo: {money(item['min_cost'])}\nVenda salva: {money(item['min_price'])}"
+    if item["min_cost"]!=item["max_cost"] or item["min_price"]!=item["max_price"]:
+        note+="\nAtenção: existem variações com valores diferentes. Confira os valores na confirmação."
+    await m.answer(f"Produto identificado: {item['product_name']}\nCategoria: {item['category'] or 'Sem categoria'}\n\n{note}\n\nInforme a cor da nova variação:")
+
+async def quick_color(m,state):
+    await state.update_data(quick_color=m.text.strip()[:40])
+    await state.set_state(Q.size)
+    await m.answer("Qual é o tamanho? (P, M, G, GG ou Único)")
+
+async def quick_size(m,state):
+    await state.update_data(quick_size=m.text.strip()[:20].upper())
+    await state.set_state(Q.qty)
+    await m.answer("Qual é a quantidade que está entrando no estoque?")
+
+async def quick_qty(m,state):
+    try:
+        qty=int(m.text.strip())
+        if qty<0: raise ValueError()
+    except Exception:
+        await m.answer("Digite uma quantidade inteira igual ou maior que zero.")
+        return
+    await state.update_data(quick_qty=qty)
+    d=await state.get_data()
+    await m.answer(f"Confirme os valores já cadastrados para {d['quick_product']}:\n\nCusto: {money(d['quick_cost'])}\nVenda: {money(d['quick_price'])}\n\nEsses valores continuam corretos?",reply_markup=keyboard([("Sim, manter valores","qprices:ok"),("Alterar valores","qprices:change"),("Cancelar","qcancel")]))
+
+async def quick_cost(m,state):
+    try:
+        value=parse_money(m.text)
+        if value<0: raise ValueError()
+    except Exception:
+        await m.answer("Custo inválido. Exemplo: 55,00")
+        return
+    await state.update_data(quick_cost=str(value))
+    await state.set_state(Q.price)
+    await m.answer("Informe o novo preço de venda:")
+
+async def quick_price(m,state):
+    try:
+        value=parse_money(m.text)
+        if value<0: raise ValueError()
+    except Exception:
+        await m.answer("Preço inválido. Exemplo: 89,90")
+        return
+    await state.update_data(quick_price=str(value))
+    await quick_preview(m,state)
+
+async def quick_preview(m,state):
+    d=await state.get_data()
+    await state.set_state(Q.preview)
+    await m.answer(f"PRÉVIA DA NOVA VARIAÇÃO\n\nProduto: {d['quick_product']}\nCor: {d['quick_color']}\nTamanho: {d['quick_size']}\nQuantidade: {d['quick_qty']}\nCusto: {money(d['quick_cost'])}\nVenda: {money(d['quick_price'])}\n\nConfirma o cadastro?",reply_markup=keyboard([("Confirmar cadastro","qsave"),("Cancelar","qcancel")]))
+
+async def quick_save(q,state):
+    d=await state.get_data()
+    p=await db()
+    try:
+        async with p.acquire() as c:
+            async with c.transaction():
+                r=await c.fetchrow("INSERT INTO variants(category_id,product_name,size,color,quantity,cost,price) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(product_name,size,color) DO NOTHING RETURNING *",d["quick_category_id"],d["quick_product"],d["quick_size"],d["quick_color"],d["quick_qty"],Decimal(d["quick_cost"]),Decimal(d["quick_price"]))
+                if r and d["quick_qty"]:
+                    await c.execute("INSERT INTO movements(variant_id,kind,quantity,note) VALUES($1,'ENTRADA',$2,'Cadastro rápido de variação')",r["id"],d["quick_qty"])
+    except Exception:
+        logging.exception("Falha no cadastro rápido.")
+        await q.message.answer("Não consegui salvar essa variação. Tente novamente.")
+        await q.answer()
+        return
+    await state.clear()
+    if not r:
+        await q.message.answer("Essa combinação já está cadastrada. Use Entrada / saída para atualizar a quantidade.",reply_markup=menu())
+    else:
+        await q.message.answer(f"Nova variação cadastrada!\n{r['product_name']} | {r['color']} | {r['size']}\nCódigo: {r['code']}\nQuantidade: {r['quantity']}\nCusto: {money(r['cost'])} | Venda: {money(r['price'])}",reply_markup=menu())
+        await alert(q.bot,r)
+    await q.answer()
+
 async def move_begin(q,state):
     await state.clear();await state.set_state(M.code);await q.message.answer("Informe o código (TDH-000001):");await q.answer()
 async def move_code(m,state):
@@ -408,6 +507,25 @@ async def callbacks(q,state):
     d=q.data
     if d=="home":await state.clear();await q.message.answer("Menu principal — TDH Estoque",reply_markup=menu());await q.answer()
     elif d=="product":await product_begin(q,state)
+    elif d=="quick":await quick_begin(q,state)
+    elif d.startswith("qpick:"):
+        data=await state.get_data()
+        opts=data.get("quick_options",[])
+        try: item=opts[int(d.split(":")[1])]
+        except (ValueError,IndexError): item=None
+        if item: await quick_select(q.message,state,item)
+        else: await q.message.answer("Opção inválida. Inicie novamente.")
+        await q.answer()
+    elif d=="qprices:ok":await quick_preview(q.message,state);await q.answer()
+    elif d=="qprices:change":
+        await state.set_state(Q.cost)
+        await q.message.answer("Informe o novo custo unitário:")
+        await q.answer()
+    elif d=="qsave":await quick_save(q,state)
+    elif d=="qcancel":
+        await state.clear()
+        await q.message.answer("Cadastro rápido cancelado. Nada foi salvo.",reply_markup=menu())
+        await q.answer()
     elif d=="batch":await batch_begin(q,state)
     elif d=="photohelp":await photo_help(q,state)
     elif d=="batchsave":await batch_save(q,state)
@@ -430,7 +548,7 @@ async def main():
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
-    dp.message.register(cat_save,C.name);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
+    dp.message.register(cat_save,C.name);dp.message.register(quick_name,Q.name);dp.message.register(quick_color,Q.color);dp.message.register(quick_size,Q.size);dp.message.register(quick_qty,Q.qty);dp.message.register(quick_cost,Q.cost);dp.message.register(quick_price,Q.price);dp.message.register(photo_batch,lambda m: bool(m.photo));dp.message.register(batch_text,B.text);dp.message.register(p_name,P.name);dp.message.register(p_size,P.size);dp.message.register(p_color,P.color);dp.message.register(p_qty,P.qty);dp.message.register(p_cost,P.cost);dp.message.register(p_price,P.price)
     dp.message.register(move_code,M.code);dp.message.register(move_qty,M.qty);dp.message.register(move_note,M.note);dp.callback_query.register(callbacks)
     logging.info("TDH Estoque iniciado.");await dp.start_polling(bot)
 if __name__=="__main__":asyncio.run(main())
