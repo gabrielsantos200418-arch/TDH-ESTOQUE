@@ -488,6 +488,16 @@ async def show_batch_preview(m,state,items):
     lines.append("\nConfira tudo. Só será salvo depois da confirmação.")
     await m.answer("\n".join(lines),reply_markup=keyboard([("✅ Confirmar cadastro","batchsave"),("❌ Cancelar","batchcancel")]))
 
+async def finalize_batch_preview(m,state,items,data):
+    try:
+        items=await resolve_batch_prices(items,data)
+    except ValueError as e:
+        await state.update_data(batch_items=items)
+        await state.set_state(B.text)
+        await m.answer("⚠️ "+str(e)+"\n\nEnvie novamente a lista com os preços necessários ou cadastre primeiro uma variação com esses valores.")
+        return
+    await show_batch_preview(m,state,items)
+
 async def send_batch_preview(m,state,raw):
     data=await state.get_data()
     try:
@@ -512,7 +522,6 @@ async def send_batch_preview(m,state,raw):
             else:
                 item["category"]=candidate
                 missing.add(candidate)
-        items=await resolve_batch_prices(items,data)
     except ValueError as e:
         await m.answer("⚠️ "+str(e)+"\n\nEnvie a lista corrigida ou use /cancelar.")
         return
@@ -526,7 +535,7 @@ async def send_batch_preview(m,state,raw):
             reply_markup=keyboard([("✅ Criar categorias e continuar","batchcats:create"),("➡️ Cadastrar sem categoria","batchcats:skip"),("❌ Cancelar","batchcancel")])
         )
         return
-    await show_batch_preview(m,state,items)
+    await finalize_batch_preview(m,state,items,data)
 
 async def batch_begin(q,state):
     await state.clear()
@@ -1236,14 +1245,14 @@ async def callbacks(q,state):
     elif d=="batchcats:create":
         data=await state.get_data()
         await state.update_data(batch_create_categories=True)
-        await show_batch_preview(q.message,state,data.get("batch_items",[]))
+        await finalize_batch_preview(q.message,state,data.get("batch_items",[]),data)
         await q.answer("Categorias serão criadas ao confirmar o cadastro.")
     elif d=="batchcats:skip":
         data=await state.get_data()
         items=data.get("batch_items",[])
         for item in items: item["category"]=None
         await state.update_data(batch_items=items,batch_create_categories=False)
-        await show_batch_preview(q.message,state,items)
+        await finalize_batch_preview(q.message,state,items,data)
         await q.answer("Continuando sem criar categorias.")
     elif d=="batchsave":await batch_save(q,state)
     elif d=="batchcancel":await batch_cancel(q,state)
