@@ -276,55 +276,55 @@ def parse_loose_batch(raw, default_category=None):
     return None
 
 def parse_arrow_batch(raw, default_category=None):
-    """Lê listas visuais: título do produto e linhas Cor -> quantidade tamanho."""
-    lines=[re.sub(r"^[•*>-]\s*","",x.replace("\u00a0"," ").strip()) for x in raw.replace("\r","").splitlines()]
-    lines=[re.sub(r"\s+"," ",x).strip() for x in lines if x.strip()]
-    if not lines: return None
+    """Interpreta listas de foto/OCR com título do produto e linhas de cor, tamanho e quantidade em ordens variadas."""
+    raw=raw.replace("\r","").replace("\u00a0"," ")
+    lines=[re.sub(r"^[•*▪>-]\s*","",x.strip()) for x in raw.splitlines() if x.strip()]
     size_pattern=r"PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|3[6-9]|4[0-9]|5[0-2]"
-    arrow=re.compile(r"^(.+?)\s*(?:→|➜|➝|->|=>|»|›|>)\s*(.+)$",re.I)
+    size_re=re.compile(rf"(?<!\w)({size_pattern})(?!\w)",re.I)
     output=[]; current_name=None; current_category=default_category
-    for line in lines:
-        match=arrow.match(line)
-        if match:
-            if not current_name:
-                return None
-            color=match.group(1).strip(" :;-")
-            right=match.group(2).strip()
-            sizes=list(re.finditer(rf"(?<!\w)({size_pattern})(?!\w)",right,re.I))
-            if not sizes:
-                return None
-            # O número isolado no lado direito é a quantidade; se ausente, não adivinha.
-            nums=list(re.finditer(r"(?<!\w)\d+(?!\w)",right))
-            qty_match=None
-            for n in nums:
-                if not any(n.start()>=s.start() and n.end()<=s.end() for s in sizes):
-                    qty_match=n
-            if not qty_match:
-                return None
-            qty=int(qty_match.group())
-            size=sizes[-1].group().upper()
-            output.append({"name":current_name,"category":current_category,"size":size,
-                           "color":color,"qty":qty,"cost":None,"price":None})
-            continue
-        # Cabeçalho de produto pode ser seguido de muitas cores; aceita qualquer ordem dos dados.
+    arrow_re=re.compile(r"^(.+?)\s*(?:→|➜|➝|➔|⟶|⇒|->|-->|—>|–>|−>|»|›|>)\s*(.+)$",re.I)
+    for original in lines:
+        line=re.sub(r"\s+"," ",original).strip()
         label=re.match(r"^(?:produto|nome)\s*[:=]\s*(.+)$",line,re.I)
         category=re.match(r"^categoria\s*[:=]\s*(.+)$",line,re.I)
         if label:
-            current_name=label.group(1).strip()
-        elif category:
-            current_category=category.group(1).strip()
-        elif re.match(r"^(?:custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\s*[:=]",line,re.I):
-            # Os preços explícitos são processados pelo parser tradicional.
-            return None
+            current_name=label.group(1).strip(); continue
+        if category:
+            current_category=category.group(1).strip(); continue
+        match=arrow_re.match(line)
+        color=None; right=None
+        if match:
+            color=match.group(1).strip(" :;=-")
+            right=match.group(2).strip()
         else:
-            # Título simples: nome do próximo produto. Se for continuação sem seta,
-            # a última linha descritiva torna-se o título atual.
-            current_name=line.strip(" :;-")
-            current_category=default_category
+            # OCR frequentemente perde a seta: "Preto 1 GG" ou "Branco GG 1".
+            m=re.match(rf"^(.+?)\s+(\d+)\s+({size_pattern})$",line,re.I)
+            if m:
+                color=m.group(1).strip(" :;=-"); right=f"{m.group(2)} {m.group(3)}"
+            else:
+                m=re.match(rf"^(.+?)\s+({size_pattern})\s+(\d+)$",line,re.I)
+                if m:
+                    color=m.group(1).strip(" :;=-"); right=f"{m.group(2)} {m.group(3)}"
+        if color and right:
+            if not current_name: return None
+            sizes=list(size_re.finditer(right))
+            nums=list(re.finditer(r"(?<!\w)\d+(?!\w)",right))
+            qty_match=next((n for n in nums if not any(n.start()>=z.start() and n.end()<=z.end() for z in sizes)),None)
+            if not sizes or not qty_match:
+                # Não aborta o restante: permite que o fluxo de validação explique o dado faltante.
+                return None
+            output.append({"name":current_name,"category":current_category,"size":sizes[-1].group().upper(),
+                           "color":color,"qty":int(qty_match.group()),"cost":None,"price":None})
+            continue
+        # Linhas de preço não são títulos de produto.
+        if re.match(r"^(?:custo|preço|preco|venda)\b",line,re.I) or re.fullmatch(r"(?:R\s*\$\s*)?\d+[,.]\d{1,2}",line,re.I):
+            continue
+        # Um cabeçalho novo começa o próximo produto.
+        current_name=line.strip(" :;=-")
+        current_category=default_category
     if output and len(output)<=100:
         return output
     return None
-
 
 def infer_category_name(product_name):
     """Inferência conservadora pela família do produto."""
