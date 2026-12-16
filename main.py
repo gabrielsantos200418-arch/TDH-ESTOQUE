@@ -1164,10 +1164,113 @@ async def edit_category_save(m,state):
     await state.clear()
     await m.answer(f"✅ Categoria renomeada!\n\nNome anterior: {data['edit_category_old']}\nNovo nome: {row['name']}\n\nOs produtos vinculados continuam nessa categoria.",reply_markup=keyboard([("📝 Editar outra categoria","editcatbegin"),("⬅️ Menu","home")]))
     
+async def delete_category_begin(q,state):
+    await state.clear()
+    p=await db()
+    async with p.acquire() as c:
+        rows=await c.fetch("""
+            SELECT c.id,c.name,COUNT(v.id) AS variations
+            FROM categories c LEFT JOIN variants v ON v.category_id=c.id
+            GROUP BY c.id,c.name ORDER BY c.name
+        """)
+    if not rows:
+        await q.message.answer("Não há categorias cadastradas para excluir.",reply_markup=menu())
+    else:
+        buttons=[(f"🗑️ {r['name']} ({r['variations']} var.)",f"delcat:{r['id']}") for r in rows]
+        buttons.append(("Cancelar","home"))
+        await q.message.answer("🗑️ EXCLUIR CATEGORIA\n\nEscolha a categoria. Os produtos vinculados serão preservados e ficarão sem categoria.",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def delete_category_confirm(q,category_id):
+    p=await db()
+    async with p.acquire() as c:
+        row=await c.fetchrow("SELECT id,name FROM categories WHERE id=$1",category_id)
+        count=await c.fetchval("SELECT COUNT(*) FROM variants WHERE category_id=$1",category_id)
+    if not row:
+        await q.answer("Categoria não encontrada.",show_alert=True); return
+    await q.message.answer(
+        f"⚠️ Confirma excluir a categoria *{row['name']}*?\n\n"
+        f"{count} variação(ões) de produto serão mantidas no estoque, mas ficarão sem categoria.\n\n"
+        "Essa ação não pode ser desfeita.",
+        reply_markup=keyboard([("✅ Sim, excluir categoria",f"delcatyes:{category_id}"),("❌ Não, cancelar","categories")])
+    )
+    await q.answer()
+
+async def delete_category_apply(q,category_id):
+    p=await db()
+    async with p.acquire() as c:
+        async with c.transaction():
+            row=await c.fetchrow("SELECT id,name FROM categories WHERE id=$1 FOR UPDATE",category_id)
+            if not row:
+                await q.answer("Categoria não encontrada.",show_alert=True); return
+            await c.execute("UPDATE variants SET category_id=NULL WHERE category_id=$1",category_id)
+            await c.execute("DELETE FROM categories WHERE id=$1",category_id)
+    await q.message.answer(f"✅ Categoria *{row['name']}* excluída. Os produtos e quantidades foram preservados em “Sem categoria”.",reply_markup=keyboard([("🏷️ Categorias","categories"),("⬅️ Menu","home")]))
+    await q.answer("Categoria excluída.")
+
+async def delete_product_begin(q,state):
+    await state.clear()
+    p=await db()
+    async with p.acquire() as c:
+        rows=await c.fetch("""
+            SELECT product_name,COUNT(*) AS variations,COALESCE(SUM(quantity),0) AS units
+            FROM variants GROUP BY product_name ORDER BY product_name
+        """)
+    if not rows:
+        await q.message.answer("Não há produtos cadastrados para excluir.",reply_markup=menu())
+    else:
+        options=[{"name":r["product_name"]} for r in rows]
+        await state.update_data(delete_product_options=options)
+        buttons=[(f"🗑️ {r['product_name']} · {r['variations']} var. · {r['units']} un.",f"delprod:{i}") for i,r in enumerate(rows[:80])]
+        buttons.append(("Cancelar","home"))
+        await q.message.answer("🗑️ EXCLUIR PRODUTO\n\nEscolha o produto. A exclusão remove todas as cores, tamanhos e quantidades desse produto.",reply_markup=keyboard(buttons))
+    await q.answer()
+
+async def delete_product_confirm(q,state,index):
+    data=await state.get_data()
+    options=data.get("delete_product_options",[])
+    if index<0 or index>=len(options):
+        await q.answer("Produto não encontrado. Abra a opção novamente.",show_alert=True); return
+    name=options[index]["name"]
+    p=await db()
+    async with p.acquire() as c:
+        row=await c.fetchrow("""
+            SELECT COUNT(*) AS variations,COALESCE(SUM(quantity),0) AS units
+            FROM variants WHERE product_name=$1
+        """,name)
+    await state.update_data(delete_product_name=name)
+    await q.message.answer(
+        f"⚠️ Confirma excluir *{name}*?\n\n"
+        f"Serão removidas {row['variations']} variação(ões) e {row['units']} unidade(s) do estoque. "
+        "O histórico de movimentações dessas variações também será apagado.\n\n"
+        "Essa ação não pode ser desfeita.",
+        reply_markup=keyboard([("✅ Sim, excluir produto","delprodyes"),("❌ Não, cancelar","categories")])
+    )
+    await q.answer()
+
+async def delete_product_apply(q,state):
+    data=await state.get_data()
+    name=data.get("delete_product_name")
+    if not name:
+        await q.answer("Seleção expirada. Inicie novamente.",show_alert=True); return
+    p=await db()
+    async with p.acquire() as c:
+        async with c.transaction():
+            rows=await c.fetch("SELECT id FROM variants WHERE product_name=$1 FOR UPDATE",name)
+            if not rows:
+                await state.clear()
+                await q.message.answer("Esse produto não existe mais.",reply_markup=menu()); await q.answer(); return
+            ids=[r["id"] for r in rows]
+            await c.execute("DELETE FROM movements WHERE variant_id=ANY($1::bigint[])",ids)
+            await c.execute("DELETE FROM variants WHERE product_name=$1",name)
+    await state.clear()
+    await q.message.answer(f"✅ Produto *{name}* e suas {len(ids)} variação(ões) foram excluídos do estoque.",reply_markup=keyboard([("🗑️ Excluir outro produto","delprodbegin"),("⬅️ Menu","home")]))
+    await q.answer("Produto excluído.")
+
 async def show_categories(t):
     p=await db()
     async with p.acquire() as c: rows=await c.fetch("SELECT name FROM categories ORDER BY name")
-    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("🗂️ Organizar produtos","orgbegin"),("📝 Editar categoria","editcatbegin"),("⬅️ Menu","home")]))
+    await t.answer("🏷️ CATEGORIAS\n"+("\n".join("• "+r["name"] for r in rows) if rows else "Nenhuma categoria cadastrada."),reply_markup=keyboard([("➕ Nova categoria","catadd"),("🗂️ Organizar produtos","orgbegin"),("📝 Editar categoria","editcatbegin"),("🗑️ Excluir categoria","delcatbegin"),("🗑️ Excluir produto","delprodbegin"),("⬅️ Menu","home")]))
 async def show_reports(t):
     p=await db()
     async with p.acquire() as c:
@@ -1430,6 +1533,18 @@ async def callbacks(q,state):
         await q.message.answer("Edição cancelada. Nenhum dado foi alterado.",reply_markup=menu())
         await q.answer()
     elif d=="editcatbegin":await edit_category_begin(q,state)
+    elif d=="delcatbegin":await delete_category_begin(q,state)
+    elif d.startswith("delcat:"):
+        try: await delete_category_confirm(q,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
+    elif d.startswith("delcatyes:"):
+        try: await delete_category_apply(q,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
+    elif d=="delprodbegin":await delete_product_begin(q,state)
+    elif d.startswith("delprod:"):
+        try: await delete_product_confirm(q,state,int(d.split(":")[1]))
+        except (ValueError,IndexError): await q.answer("Produto inválido.",show_alert=True)
+    elif d=="delprodyes":await delete_product_apply(q,state)
     elif d.startswith("editcat:"):
         try: await edit_category_select(q,state,int(d.split(":")[1]))
         except (ValueError,IndexError): await q.answer("Categoria inválida.",show_alert=True)
