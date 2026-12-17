@@ -476,7 +476,73 @@ def parse_compact_size_batch(raw, default_category=None):
     return None
 
 
+def parse_product_color_size_batch(raw, default_category=None):
+    """Reconhece blocos simples: produto, cor e quantidades por tamanho em linhas separadas."""
+    size_pattern=r"PP|P|M|G|GG|XG|XGG|XXG|EG|ÚNICO|UNICO|U|3[6-9]|4[0-9]|5[0-2]"
+    qty_pattern=r"\\d+|um|uma|dois|duas|tres|três|quatro|cinco|seis|sete|oito|nove|dez|onze|doze"
+    number_words={"um":1,"uma":1,"dois":2,"duas":2,"tres":3,"quatro":4,"cinco":5,"seis":6,"sete":7,"oito":8,"nove":9,"dez":10,"onze":11,"doze":12}
+    pair_re=re.compile(rf"(?<!\\w)(?:(?P<qty>{qty_pattern})\\s*=\\s*(?P<size>{size_pattern})|(?P<size2>{size_pattern})\\s*=\\s*(?P<qty2>{qty_pattern}))(?!\\w)",re.I)
+    money_re=re.compile(r"^(?:R\\s*\\$\\s*)?\\d+[,.]\\d{1,2}$",re.I)
+    blocks=[b.strip() for b in re.split(r"\\n\\s*\\n+",raw.replace("\\r","")) if b.strip()]
+    result=[]
+    for block in blocks:
+        lines=[re.sub(r"^[•*>-]\\s*","",x.replace("\\u00a0"," ").strip()) for x in block.splitlines() if x.strip()]
+        if len(lines)<3:
+            continue
+        descriptive=[]; pairs=[]; prices=[]
+        for line in lines:
+            label=re.match(r"^(?:produto|nome|cor|cores|categoria|custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\\s*[:=]\\s*(.+)$",line,re.I)
+            if label:
+                key=norm(line.split(":",1)[0].split("=",1)[0])
+                value=label.group(1).strip()
+                if key in ("produto","nome"): descriptive.insert(0,value)
+                elif key in ("cor","cores"): descriptive.append(value)
+                elif key=="categoria": pass
+                elif "custo" in key: prices.insert(0,("cost",value))
+                else: prices.append(("price",value))
+                continue
+            if money_re.fullmatch(line.strip()):
+                prices.append(("money",line.strip())); continue
+            found=list(pair_re.finditer(norm(line)))
+            if found:
+                for m in found:
+                    size=(m.group("size") or m.group("size2")).upper()
+                    q=norm(m.group("qty") or m.group("qty2"))
+                    qty=int(q) if q.isdigit() else number_words.get(q)
+                    if qty is not None: pairs.append((size,qty))
+                continue
+            descriptive.append(line.strip(" :;,-"))
+        if not pairs or len(descriptive)<2:
+            continue
+        name=descriptive[0].strip()
+        color=" ".join(descriptive[1:]).strip()
+        if not name or not color:
+            continue
+        cost=price=None
+        if len(prices)>=2:
+            vals=[v for _,v in prices]
+            try: cost=str(parse_money(vals[0])); price=str(parse_money(vals[1]))
+            except Exception: cost=price=None
+        elif len(prices)==1 and prices[0][0]=="cost":
+            try: cost=str(parse_money(prices[0][1]))
+            except Exception: pass
+        elif len(prices)==1 and prices[0][0]=="price":
+            try: price=str(parse_money(prices[0][1]))
+            except Exception: pass
+        totals={}
+        for size,qty in pairs: totals[size]=totals.get(size,0)+qty
+        for size,qty in totals.items():
+            result.append({"name":name,"category":default_category,"size":size,"color":color,
+                           "qty":qty,"cost":cost,"price":price})
+    if result:
+        if len(result)>100: raise ValueError("O limite é de 100 variações por cadastro.")
+        return result
+    return None
+
+
 def parse_batch(raw, default_category=None):
+    grouped_items=parse_product_color_size_batch(raw,default_category)
+    if grouped_items is not None: return grouped_items
     compact_items=parse_compact_size_batch(raw,default_category)
     if compact_items is not None: return compact_items
     arrow_items=parse_arrow_batch(raw,default_category)
