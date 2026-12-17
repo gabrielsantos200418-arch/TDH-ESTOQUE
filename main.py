@@ -403,18 +403,18 @@ def parse_compact_size_batch(raw, default_category=None):
     """Reconhece várias combinações quantidade+tamanho na mesma frase, inclusive números por extenso."""
     text_value=raw.replace("\r","\n").replace("\u00a0"," ")
     size=r"PP|P|M|G|GG|XG|XGG|XXG|EG|U|ÚNICO|UNICO|3[6-9]|4[0-9]|5[0-2]"
-    quantity=r"\d+|um|uma|uns|umas|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez"
-    number_words={"um":1,"uma":1,"uns":1,"umas":1,"dois":2,"duas":2,"tres":3,"quatro":4,"cinco":5,"seis":6,"sete":7,"oito":8,"nove":9,"dez":10}
+    quantity=r"\d+|um|uma|uns|umas|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze"
+    number_words={"um":1,"uma":1,"uns":1,"umas":1,"dois":2,"duas":2,"tres":3,"quatro":4,"cinco":5,"seis":6,"sete":7,"oito":8,"nove":9,"dez":10,"onze":11,"doze":12}
     pair_re=re.compile(rf"(?<!\w)(?:(?P<qty>{quantity})\s*(?:unidades?\s*(?:de\s*)?)?(?P<size>{size})|(?P<size2>{size})\s*(?:=|:|x|×|-)?\s*(?P<qty2>{quantity}))(?!\w)",re.I)
-    color_words=r"preto|preta|pretos|pretas|branco|branca|brancos|brancas|azul marinho|azul|vermelho|vermelha|verde musgo|verde|bege|cinza|cinz[aá]|marrom|rosa|roxo|roxa|vinho|off white|off-white|creme|amarelo|amarela|laranja|lil[aá]s"
+    color_words=r"azul marinho|verde musgo|verde oliva|cinza chumbo|off white|off-white|preto|preta|pretos|pretas|branco|branca|brancos|brancas|azul|vermelho|vermelha|vermelhos|vermelhas|verde|bege|cinza|cinz[aá]|marrom|rosa|roxo|roxa|vinho|creme|amarelo|amarela|laranja|lil[aá]s|grafite|caramelo|mostarda|caqui|jeans|marinho|nude|terracota"
     outputs=[]
     for line in [re.sub(r"\s+"," ",x).strip(" ,;") for x in text_value.splitlines() if x.strip()]:
         pairs=list(pair_re.finditer(norm(line)))
-        if len(pairs)<2:
+        if not pairs:
             continue
         # Recalcula os pares sobre o texto original para preservar o nome e a cor.
         original_pairs=list(pair_re.finditer(line))
-        if len(original_pairs)<2:
+        if not original_pairs:
             continue
         spans=[]; quantities=[]
         for match in original_pairs:
@@ -426,7 +426,7 @@ def parse_compact_size_batch(raw, default_category=None):
                 quantities=[]; break
             quantities.append((size_value,qty))
             spans.append(match.span())
-        if len(quantities)<2:
+        if not quantities:
             continue
         remainder=line
         for start,end in reversed(spans):
@@ -436,6 +436,8 @@ def parse_compact_size_batch(raw, default_category=None):
             continue
         color_match=color_matches[-1]
         color=color_match.group(1).strip()
+        color_alias={"preta":"Preto","pretos":"Preto","pretas":"Preto","branca":"Branco","brancos":"Branco","brancas":"Branco","vermelha":"Vermelho","vermelhos":"Vermelho","vermelhas":"Vermelho","roxa":"Roxo"}
+        color=color_alias.get(norm(color),color.title())
         name=(remainder[:color_match.start()]+" "+remainder[color_match.end():])
         name=re.sub(r"\b(?:cor|tamanho|tamanhos|qtd|quantidade)\b"," ",name,flags=re.I)
         name=re.sub(r"[,;:|]+"," ",name)
