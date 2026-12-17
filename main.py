@@ -479,19 +479,19 @@ def parse_compact_size_batch(raw, default_category=None):
 def parse_product_color_size_batch(raw, default_category=None):
     """Reconhece blocos simples: produto, cor e quantidades por tamanho em linhas separadas."""
     size_pattern=r"PP|P|M|G|GG|XG|XGG|XXG|EG|ÚNICO|UNICO|U|3[6-9]|4[0-9]|5[0-2]"
-    qty_pattern=r"\\d+|um|uma|dois|duas|tres|três|quatro|cinco|seis|sete|oito|nove|dez|onze|doze"
+    qty_pattern=r"\d+|um|uma|dois|duas|tres|três|quatro|cinco|seis|sete|oito|nove|dez|onze|doze"
     number_words={"um":1,"uma":1,"dois":2,"duas":2,"tres":3,"quatro":4,"cinco":5,"seis":6,"sete":7,"oito":8,"nove":9,"dez":10,"onze":11,"doze":12}
-    pair_re=re.compile(rf"(?<!\\w)(?:(?P<qty>{qty_pattern})\\s*=\\s*(?P<size>{size_pattern})|(?P<size2>{size_pattern})\\s*=\\s*(?P<qty2>{qty_pattern}))(?!\\w)",re.I)
-    money_re=re.compile(r"^(?:R\\s*\\$\\s*)?\\d+[,.]\\d{1,2}$",re.I)
-    blocks=[b.strip() for b in re.split(r"\\n\\s*\\n+",raw.replace("\\r","")) if b.strip()]
+    pair_re=re.compile(rf"(?<!\w)(?:(?P<qty>{qty_pattern})\s*=\s*(?P<size>{size_pattern})|(?P<size2>{size_pattern})\s*=\s*(?P<qty2>{qty_pattern}))(?!\w)",re.I)
+    money_re=re.compile(r"^(?:R\s*\$\s*)?\d+[,.]\d{1,2}$",re.I)
+    blocks=[b.strip() for b in re.split(r"\n\s*\n+",raw.replace("\r","")) if b.strip()]
     result=[]
     for block in blocks:
-        lines=[re.sub(r"^[•*>-]\\s*","",x.replace("\\u00a0"," ").strip()) for x in block.splitlines() if x.strip()]
+        lines=[re.sub(r"^[•*>-]\s*","",x.replace("\u00a0"," ").strip()) for x in block.splitlines() if x.strip()]
         if len(lines)<3:
             continue
         descriptive=[]; pairs=[]; prices=[]
         for line in lines:
-            label=re.match(r"^(?:produto|nome|cor|cores|categoria|custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\\s*[:=]\\s*(.+)$",line,re.I)
+            label=re.match(r"^(?:produto|nome|cor|cores|categoria|custo|preço de custo|preco de custo|venda|preço de venda|preco de venda)\s*[:=]\s*(.+)$",line,re.I)
             if label:
                 key=norm(line.split(":",1)[0].split("=",1)[0])
                 value=label.group(1).strip()
