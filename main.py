@@ -406,7 +406,25 @@ def parse_compact_size_batch(raw, default_category=None):
     quantity=r"\d+|um|uma|uns|umas|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze"
     number_words={"um":1,"uma":1,"uns":1,"umas":1,"dois":2,"duas":2,"tres":3,"quatro":4,"cinco":5,"seis":6,"sete":7,"oito":8,"nove":9,"dez":10,"onze":11,"doze":12}
     pair_re=re.compile(rf"(?<!\w)(?:(?P<qty>{quantity})\s*(?:unidades?\s*(?:de\s*)?)?(?P<size>{size})|(?P<size2>{size})\s*(?:=|:|x|×|-)?\s*(?P<qty2>{quantity}))(?!\w)",re.I)
-    color_words=r"azul marinho|verde musgo|verde oliva|cinza chumbo|off white|off-white|preto|preta|pretos|pretas|branco|branca|brancos|brancas|azul|vermelho|vermelha|vermelhos|vermelhas|verde|bege|cinza|cinz[aá]|marrom|rosa|roxo|roxa|vinho|creme|amarelo|amarela|laranja|lil[aá]s|grafite|caramelo|mostarda|caqui|jeans|marinho|nude|terracota"
+    # Vocabulário amplo de cores em português: nomes simples, tons comerciais e cores compostas.
+    color_names=[
+        "azul petróleo","azul petroleo","azul marinho","azul royal","azul bic","azul bebê","azul bebe","azul claro","azul escuro","azul celeste","azul turquesa","azul piscina","azul serenity","azul jeans","azul aço","azul acinzentado","azul cobalto","azul índigo","azul indigo",
+        "verde musgo","verde oliva","verde militar","verde bandeira","verde limão","verde limao","verde água","verde agua","verde menta","verde esmeralda","verde pistache","verde neon","verde petróleo","verde petroleo","verde floresta","verde claro","verde escuro","verde sage","verde sálvia","verde salvia",
+        "vermelho bordô","vermelho bordo","vermelho cereja","vermelho escuro","vermelho vivo","vermelho tomate","vermelho sangue","vermelho queimado",
+        "rosa bebê","rosa bebe","rosa pink","rosa choque","rosa antigo","rosa claro","rosa escuro","rosa millennial","rosa chiclete","rosa nude","rosa seco",
+        "roxo escuro","roxo claro","roxo uva","roxo berinjela","roxo ametista","lilás claro","lilas claro","lilás","lilas","violeta","lavanda","magenta","fúcsia","fucsia",
+        "cinza chumbo","cinza claro","cinza escuro","cinza médio","cinza medio","cinza gelo","cinza prata","cinza grafite","cinza mescla","cinza azulado","cinza quente","cinza frio",
+        "marrom café","marrom cafe","marrom chocolate","marrom terra","marrom claro","marrom escuro","marrom acinzentado",
+        "off white","off-white","offwhite","branco gelo","branco óptico","branco optico","branco pérola","branco perola","branco neve","branco natural",
+        "bege claro","bege escuro","bege areia","bege rosado","bege acinzentado","areia","palha","champanhe","champagne","pérola","perola","marfim","baunilha","creme",
+        "vinho","bordô","bordo","marsala","burgundy","ameixa","uva",
+        "mostarda","ocre","terracota","telha","tijolo","cobre","bronze","caramelo","camel","conhaque","canela","chocolate",
+        "nude","nude rosado","rose","rosé","coral","salmão","salmao","pêssego","pessego","damasco",
+        "amarelo claro","amarelo ouro","amarelo neon","amarelo pastel","amarelo queimado","dourado","ouro",
+        "laranja neon","laranja queimado","laranja","abóbora","abobora",
+        "preto","preta","pretos","pretas","branco","branca","brancos","brancas","azul","vermelho","vermelha","vermelhos","vermelhas","verde","bege","cinza","cinz[aá]","marrom","rosa","roxo","roxa","creme","amarelo","amarela","lil[aá]s","grafite","jeans","marinho","caqui","khaki","mostarda","caramelo","terracota","prata","prateado","prateada","cobre","bronze","transparente","colorido","colorida","mesclado","mesclada","multicolorido","multicolorida"
+    ]
+    color_words="|".join(sorted(set(color_names),key=len,reverse=True))
     outputs=[]
     for line in [re.sub(r"\s+"," ",x).strip(" ,;") for x in text_value.splitlines() if x.strip()]:
         pairs=list(pair_re.finditer(norm(line)))
@@ -436,8 +454,8 @@ def parse_compact_size_batch(raw, default_category=None):
             continue
         color_match=color_matches[-1]
         color=color_match.group(1).strip()
-        color_alias={"preta":"Preto","pretos":"Preto","pretas":"Preto","branca":"Branco","brancos":"Branco","brancas":"Branco","vermelha":"Vermelho","vermelhos":"Vermelho","vermelhas":"Vermelho","roxa":"Roxo"}
-        color=color_alias.get(norm(color),color.title())
+        color_alias={"preta":"Preto","pretos":"Preto","pretas":"Preto","branca":"Branco","brancos":"Branco","brancas":"Branco","vermelha":"Vermelho","vermelhos":"Vermelho","vermelhas":"Vermelho","roxa":"Roxo","prateada":"Prata","prateado":"Prata","mesclada":"Mesclado","colorida":"Colorido"}
+        color=color_alias.get(norm(color),color.strip().title())
         name=(remainder[:color_match.start()]+" "+remainder[color_match.end():])
         name=re.sub(r"\b(?:cor|tamanho|tamanhos|qtd|quantidade)\b"," ",name,flags=re.I)
         name=re.sub(r"[,;:|]+"," ",name)
