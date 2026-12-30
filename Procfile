@@ -1,1 +1,1 @@
-worker: python main.py
+worker: python sync_panel.py && python main.py
