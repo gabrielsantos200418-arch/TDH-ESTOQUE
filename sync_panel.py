@@ -6,12 +6,12 @@ import urllib.request
 import asyncpg
 
 PANEL_URL = "https://painel-production-18ec5382.up.railway.app/api/tdh-stock-import"
-IMPORT_TOKEN = "ab8b4950d55234ef85601629782ea2efa45e4a24418fa8c99c060310f2dc8f5c"
+IMPORT_TOKEN = os.getenv("BOT_TOKEN")
 
 async def export_stock():
     database_url = os.getenv("DATABASE_URL")
-    if not database_url:
-        print("TDH stock sync skipped: DATABASE_URL is not configured.")
+    if not database_url or not IMPORT_TOKEN:
+        print("TDH stock sync skipped: required Railway variables are not configured.")
         return
     conn = await asyncpg.connect(database_url, timeout=20)
     try:
