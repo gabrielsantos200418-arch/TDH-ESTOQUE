@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
 import io, re, unicodedata
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from sync_panel import export_stock
 
 logging.basicConfig(level=logging.INFO)
 TOKEN=os.getenv("BOT_TOKEN"); DB_URL=os.getenv("DATABASE_URL")
@@ -1701,6 +1702,10 @@ async def main():
     if not TOKEN:raise RuntimeError("Configure BOT_TOKEN no Railway.")
     if not DB_URL:raise RuntimeError("Configure DATABASE_URL no Railway.")
     await setup()
+    try:
+        await export_stock()
+    except Exception:
+        logging.exception("Falha na sincronizacao inicial com o TDH Painel; o bot continuara funcionando.")
     bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
     dp=Dispatcher(storage=MemoryStorage())
     dp.message.register(start,CommandStart());dp.message.register(cancel,Command("cancelar"));dp.message.register(search,Command("buscar"))
