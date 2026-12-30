@@ -3,6 +3,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+import time
 import asyncpg
 
 PANEL_URL = "https://painel-production-18ec5382.up.railway.app/api/tdh-stock-import"
@@ -37,15 +38,28 @@ async def export_stock():
             },
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                print("TDH stock sync:", response.status, response.read(1000).decode("utf-8", "replace"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read(1000).decode("utf-8", "replace")
-            if exc.code == 409 and "already_imported" in detail:
-                print("TDH stock sync already completed; no changes made.")
-            else:
+        for attempt in range(18):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    print("TDH stock sync:", response.status, response.read(1000).decode("utf-8", "replace"))
+                    break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read(1000).decode("utf-8", "replace")
+                if exc.code == 409 and "already_imported" in detail:
+                    print("TDH stock sync already completed; no changes made.")
+                    break
+                if exc.code in (401, 404, 502, 503, 504) and attempt < 17:
+                    print("TDH panel is not ready yet; retry", attempt + 1, "of 18.")
+                    time.sleep(10)
+                    continue
                 print("TDH stock sync failed:", exc.code, detail)
+                break
+            except Exception as exc:
+                if attempt < 17:
+                    print("TDH panel connection pending; retry", attempt + 1, "of 18:", repr(exc))
+                    time.sleep(10)
+                    continue
+                print("TDH stock sync failed:", repr(exc))
     finally:
         await conn.close()
 
